@@ -1,124 +1,130 @@
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::time::Instant;
+mod cli;
+mod constants;
+mod models;
+mod services;
 
-use serde::Deserialize;
-use serde_json::Value;
+use cli::parse_args;
+use models::{cli::Mode, youtube::VideoRecord};
+use services::youtube::{extract_channel, extract_video};
 
-#[derive(Debug, Deserialize)]
-struct VideoInfo {
-    id: String,
-    title: String,
-    url: Option<String>,
-    duration: Option<f64>,
-    duration_string: Option<String>,
+use crate::services::youtube::inspect_subtitles;
 
-    // channel info comes from playlist_ fields in flat mode
-    #[serde(rename = "playlist_channel_id")]
-    channel_id: Option<String>,
-    #[serde(rename = "playlist_channel")]
-    channel: Option<String>,
-    #[serde(rename = "playlist_uploader_id")]
-    uploader_id: Option<String>,
-
-    // these are null in flat mode, present without --flat-playlist
-    view_count: Option<u64>,
-    upload_date: Option<String>,
-
-    // prefer these over the typed fields above for URLs/thumbnails
-    webpage_url: Option<String>,
-    thumbnails: Option<Vec<Thumbnail>>,
-
-    // playlist context
-    playlist_id: Option<String>,
-    playlist_title: Option<String>,
-    playlist_count: Option<u64>,
-    n_entries: Option<u64>,
-    playlist_index: Option<u64>,
-    timestamp: Option<i64>,
-
-    #[serde(flatten)]
-    extra: std::collections::HashMap<String, Value>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Thumbnail {
-    url: String,
-    width: Option<u32>,
-    height: Option<u32>,
-}
-fn extract_channel(url: &str, end: u64) -> anyhow::Result<Vec<VideoInfo>> {
-    let ytdlp = resolve_ytdlp()?;
-    println!("Using yt-dlp: {}", ytdlp.display());
-
-    let mut child = Command::new(&ytdlp)
-        .args([
-            "--ies",
-            "youtube:tab,youtube",
-            "--flat-playlist",
-            "--dump-json",
-            "--no-warnings",
-            "--no-progress",
-            "--ignore-config",
-            &format!("--playlist-end={end}"),
-            url,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()?;
-
-    let stdout = child.stdout.take().expect("stdout was piped");
-    let reader = BufReader::new(stdout);
-
-    let mut videos = Vec::new();
-
-    for line in reader.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-
-        match serde_json::from_str::<VideoInfo>(&line) {
-            Ok(info) => videos.push(info),
-            Err(e) => eprintln!("[warn] failed to parse line: {e}"),
-        }
-    }
-
-    child.wait()?;
-    Ok(videos)
-}
-
-fn resolve_ytdlp() -> anyhow::Result<std::path::PathBuf> {
-    let path = std::env::var("YTDLP_PATH").unwrap_or_else(|_| "yt-dlp.exe".to_string());
-    let path = std::path::Path::new(&path);
-
-    let resolved = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-
-    anyhow::ensure!(
-        resolved.exists(),
-        "yt-dlp not found at: {}",
-        resolved.display()
-    );
-    Ok(resolved)
+fn print_usage() {
+    eprintln!("Usage options:");
+    eprintln!("  tango-rs video <video_url> [output.json]");
+    eprintln!("  tango-rs channel <channel_url> <limit> [output.json]");
+    eprintln!("  tango-rs auto <url> [limit] [output.json] (auto-detects channel vs video)");
+    eprintln!("  tango-rs <url> <limit> [output.json] (legacy auto-detect fallback)");
 }
 
 fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
+
     let args: Vec<String> = std::env::args().collect();
-    let url = args[1].clone();
-    let limit = args[2].clone().parse::<u64>().unwrap_or(5);
+    let mode = match parse_args(&args) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("[error] {}", e);
+            print_usage();
+            std::process::exit(1);
+        }
+    };
 
-    println!("Fetching: {url}\n");
-    let videos = extract_channel(&url, limit)?;
+    let global_start = Instant::now();
+    let mut records: Vec<VideoRecord> = Vec::new();
+    let output_path: String;
 
-    println!("Found {} videos\n", videos.len());
+    match mode {
+        Mode::Video {
+            url,
+            output_path: out,
+        } => {
+            output_path = out;
+            eprintln!("[mode] executing single-video extraction bypass: {}", url);
 
-    for v in &videos {
-        println!("Results {v:#?}");
+            let video_start = Instant::now();
+            match extract_video(&url) {
+                Ok(detail) => {
+                    let subtitle_availability = inspect_subtitles(&detail);
+                    records.push(VideoRecord {
+                        playlist_id: None,
+                        playlist_title: None,
+                        playlist_index: None,
+                        detail,
+                        subtitle_availability,
+                    });
+                    eprintln!(
+                        "[timing] single video pass completed in {:.2?}",
+                        video_start.elapsed()
+                    );
+                }
+                Err(e) => eprintln!("[error] failed to extract {url}: {e}"),
+            }
+        }
+        Mode::Channel {
+            url,
+            limit,
+            output_path: out,
+        } => {
+            output_path = out;
+
+            let entries = extract_channel(&url, limit)?;
+
+            for (i, entry) in entries.iter().enumerate() {
+                let watch_url = match entry.webpage_url.as_deref().or(entry.url.as_deref()) {
+                    Some(u) => u.to_string(),
+                    None => {
+                        eprintln!("[phase2] skipping entry {} — no url", entry.id);
+                        continue;
+                    }
+                };
+
+                eprintln!(
+                    "[phase2] ({}/{}) extracting: {} — {}",
+                    i + 1,
+                    entries.len(),
+                    entry.id,
+                    entry.title
+                );
+
+                let video_start = Instant::now();
+                match extract_video(&watch_url) {
+                    Ok(detail) => {
+                        let subtitle_availability = inspect_subtitles(&detail);
+                        records.push(VideoRecord {
+                            playlist_id: entry.playlist_id.clone(),
+                            playlist_title: entry.playlist_title.clone(),
+                            playlist_index: entry.playlist_index,
+                            detail,
+                            subtitle_availability,
+                        });
+                        eprintln!(
+                            "  -> [timing] completed video {} in {:.2?}",
+                            entry.id,
+                            video_start.elapsed()
+                        );
+                    }
+                    Err(e) => eprintln!("[phase2][warn] failed {}: {e}", entry.id),
+                }
+            }
+        }
     }
+
+    let save_start = Instant::now();
+    let json = serde_json::to_string_pretty(&records)?;
+    std::fs::write(&output_path, &json)?;
+    eprintln!(
+        "[timing] serialized and wrote JSON file in {:.2?}",
+        save_start.elapsed()
+    );
+
+    eprintln!(
+        "\n[done] wrote {} records to {} in a total of {:.2?}",
+        records.len(),
+        output_path,
+        global_start.elapsed()
+    );
 
     Ok(())
 }
