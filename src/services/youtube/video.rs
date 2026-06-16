@@ -34,7 +34,7 @@ pub fn inspect_subtitles(detail: &VideoDetail) -> SubtitleAvailability {
 }
 
 pub fn extract_channel(ytdlp: &Path, url: &str, limit: u64) -> anyhow::Result<Vec<ChannelEntry>> {
-    eprintln!("[phase1] listing channel: {url} (limit={limit})");
+    println!("[phase1] listing channel: {url} (limit={limit})");
     let start_time = Instant::now();
 
     let mut child = Command::new(ytdlp)
@@ -69,7 +69,7 @@ pub fn extract_channel(ytdlp: &Path, url: &str, limit: u64) -> anyhow::Result<Ve
         }
         match serde_json::from_str::<ChannelEntry>(&line) {
             Ok(entry) => entries.push(entry),
-            Err(e) => eprintln!("[phase1][warn] parse error: {e}"),
+            Err(e) => println!("[phase1][warn] parse error: {e}"),
         }
     }
 
@@ -77,7 +77,7 @@ pub fn extract_channel(ytdlp: &Path, url: &str, limit: u64) -> anyhow::Result<Ve
     let elapsed = start_time.elapsed();
     let parse_elapsed = parse_start.elapsed();
 
-    eprintln!(
+    println!(
         "[phase1] finished in {:.2?} (parsing took {:.2?}). found {} entries",
         elapsed,
         parse_elapsed,
@@ -131,7 +131,7 @@ pub fn extract_video(ytdlp: &Path, url: &str) -> anyhow::Result<VideoDetail> {
     let detail: VideoDetail = serde_json::from_str(&line)?;
     let parse_elapsed = parse_start.elapsed();
 
-    eprintln!(
+    println!(
         "  -> [timing] yt-dlp process: {:.2?} (stdout read: {:.2?}), JSON deserialization: {:.2?}",
         run_elapsed, read_elapsed, parse_elapsed
     );
