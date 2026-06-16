@@ -1,26 +1,11 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use crate::config::AppConfig;
 use crate::models::youtube::{ChannelEntry, SubtitleAvailability, VideoDetail};
-
-pub fn resolve_ytdlp() -> anyhow::Result<PathBuf> {
-    let path = std::env::var("YTDLP_PATH").unwrap_or_else(|_| "yt-dlp.exe".to_string());
-    let path = std::path::Path::new(&path);
-    let resolved = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    anyhow::ensure!(
-        resolved.exists(),
-        "yt-dlp not found at: {}",
-        resolved.display()
-    );
-    Ok(resolved)
-}
 
 pub fn inspect_subtitles(detail: &VideoDetail) -> SubtitleAvailability {
     let empty = HashMap::new();
@@ -48,12 +33,11 @@ pub fn inspect_subtitles(detail: &VideoDetail) -> SubtitleAvailability {
     }
 }
 
-pub fn extract_channel(url: &str, limit: u64) -> anyhow::Result<Vec<ChannelEntry>> {
-    let ytdlp = resolve_ytdlp()?;
+pub fn extract_channel(ytdlp: &Path, url: &str, limit: u64) -> anyhow::Result<Vec<ChannelEntry>> {
     eprintln!("[phase1] listing channel: {url} (limit={limit})");
     let start_time = Instant::now();
 
-    let mut child = Command::new(&ytdlp)
+    let mut child = Command::new(ytdlp)
         .args([
             "--ies",
             "youtube:tab,youtube",
@@ -106,11 +90,10 @@ pub fn extract_channel(url: &str, limit: u64) -> anyhow::Result<Vec<ChannelEntry
 // Phase 2 — full per-video extraction
 // ---------------------------------------------------------------------------
 
-pub fn extract_video(url: &str) -> anyhow::Result<VideoDetail> {
-    let ytdlp = resolve_ytdlp()?;
+pub fn extract_video(ytdlp: &Path, url: &str) -> anyhow::Result<VideoDetail> {
     let start_time = Instant::now();
 
-    let mut child = Command::new(&ytdlp)
+    let mut child = Command::new(ytdlp)
         .args([
             "--ies",
             "youtube",

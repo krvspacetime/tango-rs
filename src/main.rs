@@ -1,5 +1,6 @@
 use std::time::Instant;
 mod cli;
+mod config;
 mod constants;
 mod models;
 mod services;
@@ -8,7 +9,13 @@ use cli::parse_args;
 use models::{cli::Mode, youtube::VideoRecord};
 use services::youtube::{extract_channel, extract_video};
 
-use crate::services::youtube::inspect_subtitles;
+use crate::{
+    config::AppConfig,
+    models::entities::video::{ActiveModel, Column, Entity},
+    services::youtube::inspect_subtitles,
+};
+
+use sea_orm::EntityTrait;
 
 fn print_usage() {
     eprintln!("Usage options:");
@@ -18,8 +25,9 @@ fn print_usage() {
     eprintln!("  tango-rs <url> <limit> [output.json] (legacy auto-detect fallback)");
 }
 
-fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let config = AppConfig::load()?;
 
     let args: Vec<String> = std::env::args().collect();
     let mode = match parse_args(&args) {
@@ -44,7 +52,7 @@ fn main() -> anyhow::Result<()> {
             eprintln!("[mode] executing single-video extraction bypass: {}", url);
 
             let video_start = Instant::now();
-            match extract_video(&url) {
+            match extract_video(config.yt_dlp(), &url) {
                 Ok(detail) => {
                     let subtitle_availability = inspect_subtitles(&detail);
                     records.push(VideoRecord {
@@ -69,7 +77,7 @@ fn main() -> anyhow::Result<()> {
         } => {
             output_path = out;
 
-            let entries = extract_channel(&url, limit)?;
+            let entries = extract_channel(&config.yt_dlp(), &url, limit)?;
 
             for (i, entry) in entries.iter().enumerate() {
                 let watch_url = match entry.webpage_url.as_deref().or(entry.url.as_deref()) {
@@ -89,7 +97,7 @@ fn main() -> anyhow::Result<()> {
                 );
 
                 let video_start = Instant::now();
-                match extract_video(&watch_url) {
+                match extract_video(config.yt_dlp(), &watch_url) {
                     Ok(detail) => {
                         let subtitle_availability = inspect_subtitles(&detail);
                         records.push(VideoRecord {
@@ -119,10 +127,31 @@ fn main() -> anyhow::Result<()> {
         save_start.elapsed()
     );
 
+    let db_start = Instant::now();
+    eprintln!("[db] connecting to database...");
+    let db_conn = sea_orm::Database::connect(config.postgres_connection_string()).await?;
     eprintln!(
-        "\n[done] wrote {} records to {} in a total of {:.2?}",
-        records.len(),
-        output_path,
+        "[db] connected successfully. saving {} records...",
+        records.len()
+    );
+
+    for record in records {
+        // Converted using the From<VideoRecord> trait implementation
+        let active_model: ActiveModel = record.into();
+
+        Entity::insert(active_model)
+            .on_conflict(
+                sea_orm::sea_query::OnConflict::column(Column::Id)
+                    .do_nothing()
+                    .to_owned(),
+            )
+            .exec(&db_conn)
+            .await?;
+    }
+    eprintln!("[db] records saved in {:.2?}", db_start.elapsed());
+
+    eprintln!(
+        "\n[done] wrote records to JSON and database in a total of {:.2?}",
         global_start.elapsed()
     );
 
