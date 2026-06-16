@@ -142,7 +142,31 @@ async fn main() -> anyhow::Result<()> {
         Entity::insert(active_model)
             .on_conflict(
                 sea_orm::sea_query::OnConflict::column(Column::Id)
-                    .do_nothing()
+                    .update_columns([
+                        Column::Title,
+                        Column::WebpageUrl,
+                        Column::Duration,
+                        Column::DurationString,
+                        Column::ChannelId,
+                        Column::ChannelName,
+                        Column::UploaderId,
+                        Column::ViewCount,
+                        Column::LikeCount,
+                        Column::CommentCount,
+                        Column::UploadDate,
+                        Column::Timestamp,
+                        Column::Description,
+                        Column::AgeLimit,
+                        Column::IsLive,
+                        Column::WasLive,
+                        Column::PlaylistId,
+                        Column::PlaylistTitle,
+                        Column::PlaylistIndex,
+                        Column::SubtitleAvailability,
+                        Column::Thumbnails,
+                        Column::Tags,
+                        Column::Categories,
+                    ])
                     .to_owned(),
             )
             .exec(&db_conn)
