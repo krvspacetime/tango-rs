@@ -1,141 +1,148 @@
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::DatabaseConnection;
 use std::time::Instant;
 
-use crate::cli::Subcommand;
 use crate::config::AppConfig;
-use crate::models::entities::video::{ActiveModel, Column, Entity};
+use crate::models::events::Event;
 use crate::models::youtube::VideoRecord;
+use crate::services::db::save_records;
 use crate::services::youtube::backend::YoutubeBackend;
-use crate::services::youtube::video::inspect_subtitles;
+use crate::services::youtube::subtitle::inspect_subtitles;
 
-// App is now generic over the backend type 'B'
 pub struct App<B: YoutubeBackend> {
     db_conn: DatabaseConnection,
     backend: B,
 }
 
 impl<B: YoutubeBackend> App<B> {
-    // We pass the instantiated concrete backend directly to the constructor
     pub async fn new(config: &AppConfig, backend: B) -> anyhow::Result<Self> {
         let db_conn = sea_orm::Database::connect(config.postgres_connection_string()).await?;
         Ok(Self { db_conn, backend })
     }
 
-    /// Run the requested CLI command
-    pub async fn run(self, subcommand: Subcommand) -> anyhow::Result<()> {
-        let global_start = Instant::now();
-        let mut records = Vec::new();
-        let output_path: String;
-
-        match subcommand {
-            Subcommand::Video(cmd) => {
-                output_path = cmd.output;
-                println!(
-                    "[mode] executing single-video extraction bypass: {}",
-                    cmd.url
-                );
-
-                let video_start = Instant::now();
-                match self.backend.extract_video(&cmd.url).await {
-                    Ok(detail) => {
-                        let subtitle_availability = inspect_subtitles(&detail);
-                        records.push(VideoRecord {
-                            playlist_id: None,
-                            playlist_title: None,
-                            playlist_index: None,
-                            detail,
-                            subtitle_availability,
-                        });
-                        println!(
-                            "[timing] single video pass completed in {:.2?}",
-                            video_start.elapsed()
-                        );
-                    }
-                    Err(e) => println!("[error] failed to extract {}: {e}", cmd.url),
-                }
+    /// Pure Dispatcher: Routes incoming external CLI events to specialized handlers
+    pub async fn dispatch(&self, event: Event) -> anyhow::Result<()> {
+        match event {
+            Event::HarvestVideo { url, output } => {
+                self.handle_harvest_video(&url, &output).await?;
             }
-            Subcommand::Channel(cmd) => {
-                output_path = cmd.output;
-
-                let entries = self.backend.extract_channel(&cmd.url, cmd.limit).await?;
-
-                for (i, entry) in entries.iter().enumerate() {
-                    let watch_url = match entry.webpage_url.as_deref().or(entry.url.as_deref()) {
-                        Some(u) => u.to_string(),
-                        None => {
-                            println!("[phase2] skipping entry {} — no url", entry.id);
-                            continue;
-                        }
-                    };
-
-                    println!(
-                        "[phase2] ({}/{}) extracting: {} — {}",
-                        i + 1,
-                        entries.len(),
-                        entry.id,
-                        entry.title
-                    );
-
-                    let video_start = Instant::now();
-                    match self.backend.extract_video(&watch_url).await {
-                        Ok(detail) => {
-                            let subtitle_availability = inspect_subtitles(&detail);
-                            records.push(VideoRecord {
-                                playlist_id: entry.playlist_id.clone(),
-                                playlist_title: entry.playlist_title.clone(),
-                                playlist_index: entry.playlist_index,
-                                detail,
-                                subtitle_availability,
-                            });
-                            println!(
-                                "  -> [timing] completed video {} in {:.2?}",
-                                entry.id,
-                                video_start.elapsed()
-                            );
-                        }
-                        Err(e) => println!("[phase2][warn] failed {}: {e}", entry.id),
-                    }
-                }
+            Event::HarvestChannel {
+                url,
+                limit,
+                tab,
+                output,
+            } => {
+                self.handle_harvest_channel(&url, limit, &tab, &output)
+                    .await?;
+            }
+            Event::SaveToDatabase { records } => {
+                save_records(&self.db_conn, records).await?;
             }
         }
-
-        // 1. Save results to JSON file
-        if !records.is_empty() {
-            let save_start = Instant::now();
-            let json = serde_json::to_string_pretty(&records)?;
-            std::fs::write(&output_path, &json)?;
-            println!("[timing] wrote JSON file in {:.2?}", save_start.elapsed());
-
-            // 2. Save results to Database
-            self.save_to_database(records).await?;
-        }
-
-        println!(
-            "\n[done] program completed in {:.2?}",
-            global_start.elapsed()
-        );
         Ok(())
     }
 
-    /// Handles mapping and committing collected records to PostgreSQL
-    async fn save_to_database(&self, records: Vec<VideoRecord>) -> anyhow::Result<()> {
-        let db_start = Instant::now();
-        println!("[db] saving {} records...", records.len());
+    async fn handle_harvest_video(&self, url: &str, output_path: &str) -> anyhow::Result<()> {
+        eprintln!("[event] handling HarvestVideo for: {}", url);
+        let video_start = Instant::now();
+        let mut records = Vec::new();
 
-        for record in records {
-            let active_model: ActiveModel = record.into();
+        match self.backend.extract_video(url).await {
+            Ok(detail) => {
+                let subtitle_availability = inspect_subtitles(&detail);
+                records.push(VideoRecord {
+                    playlist_id: None,
+                    playlist_title: None,
+                    playlist_index: None,
+                    detail,
+                    subtitle_availability,
+                });
+                eprintln!(
+                    "[timing] single video pass completed in {:.2?}",
+                    video_start.elapsed()
+                );
 
-            Entity::insert(active_model)
-                .on_conflict(
-                    sea_orm::sea_query::OnConflict::column(Column::Id)
-                        .do_nothing()
-                        .to_owned(),
-                )
-                .exec(&self.db_conn)
-                .await?;
+                self.save_json_file(output_path, &records)?;
+                save_records(&self.db_conn, records).await?;
+            }
+            Err(e) => eprintln!("[error] failed to extract {url}: {e}"),
         }
 
-        println!("[db] records saved in {:.2?}", db_start.elapsed());
+        Ok(())
+    }
+
+    async fn handle_harvest_channel(
+        &self,
+        url: &str,
+        limit: u64,
+        tab: &str,
+        output_path: &str,
+    ) -> anyhow::Result<()> {
+        eprintln!(
+            "[event] handling HarvestChannel for: {} (tab: {})",
+            url, tab
+        );
+        let mut records = Vec::new();
+
+        // 1. Fetch entries utilizing the backend-normalized tab URL
+        let mut entries = self.backend.extract_channel(url, limit, tab).await?;
+
+        // Truncate as a fallback safety
+        entries.truncate(limit as usize);
+
+        for (i, entry) in entries.iter().enumerate() {
+            let watch_url = match entry.webpage_url.as_deref().or(entry.url.as_deref()) {
+                Some(u) => u.to_string(),
+                None => {
+                    eprintln!("[phase2] skipping entry {} — no url", entry.id);
+                    continue;
+                }
+            };
+
+            eprintln!(
+                "[phase2] ({}/{}) extracting: {} — {}",
+                i + 1,
+                entries.len(),
+                entry.id,
+                entry.title
+            );
+
+            let video_start = Instant::now();
+            match self.backend.extract_video(&watch_url).await {
+                Ok(detail) => {
+                    let subtitle_availability = inspect_subtitles(&detail);
+                    records.push(VideoRecord {
+                        playlist_id: entry.playlist_id.clone(),
+                        playlist_title: entry.playlist_title.clone(),
+                        playlist_index: entry.playlist_index,
+                        detail,
+                        subtitle_availability,
+                    });
+                    eprintln!(
+                        "  -> [timing] completed video {} in {:.2?}",
+                        entry.id,
+                        video_start.elapsed()
+                    );
+                }
+                Err(e) => eprintln!("[phase2][warn] failed {}: {e}", entry.id),
+            }
+        }
+
+        if !records.is_empty() {
+            self.save_json_file(output_path, &records)?;
+            save_records(&self.db_conn, records).await?;
+        }
+
+        Ok(())
+    }
+
+    fn save_json_file(&self, path: &str, records: &[VideoRecord]) -> anyhow::Result<()> {
+        let save_start = Instant::now();
+        let json = serde_json::to_string_pretty(records)?;
+        std::fs::write(path, json)?;
+        eprintln!(
+            "[timing] serialized and wrote JSON file in {:.2?}",
+            save_start.elapsed()
+        );
         Ok(())
     }
 }

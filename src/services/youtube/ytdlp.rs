@@ -16,11 +16,29 @@ impl YtdlpBackend {
     }
 }
 
+/// Helper to resolve the correct tab URL suffix specifically for yt-dlp web queries.
+fn normalize_channel_url(url: &str, tab: &str) -> String {
+    let trimmed = url.trim_end_matches('/');
+
+    let is_channel = trimmed.contains("/@")
+        || trimmed.contains("/channel/")
+        || trimmed.contains("/c/")
+        || trimmed.contains("/user/");
+
+    let already_has_tab =
+        trimmed.ends_with("/videos") || trimmed.ends_with("/shorts") || trimmed.ends_with("/live");
+
+    if is_channel && !already_has_tab {
+        format!("{}/{}", trimmed, tab)
+    } else {
+        trimmed.to_string()
+    }
+}
+
 impl YoutubeBackend for YtdlpBackend {
     async fn extract_video(&self, url: &str) -> anyhow::Result<VideoDetail> {
         let start_time = Instant::now();
 
-        // Standardizing the synchronous process wrapper inside our async method
         let mut child = Command::new(&self.yt_dlp_path)
             .args([
                 "--ies", "youtube",
@@ -49,16 +67,24 @@ impl YoutubeBackend for YtdlpBackend {
         child.wait()?;
         let detail: VideoDetail = serde_json::from_str(&line)?;
 
-        println!(
+        eprintln!(
             "  -> [timing] yt-dlp fetched video in {:.2?}",
             start_time.elapsed()
         );
         Ok(detail)
     }
 
-    async fn extract_channel(&self, url: &str, limit: u64) -> anyhow::Result<Vec<ChannelEntry>> {
+    async fn extract_channel(
+        &self,
+        url: &str,
+        limit: u64,
+        tab: &str,
+    ) -> anyhow::Result<Vec<ChannelEntry>> {
         let start_time = Instant::now();
-        println!("[phase1] listing channel: {url} (limit={limit})");
+
+        // 1. Resolve normalized target URL for yt-dlp
+        let target_url = normalize_channel_url(url, tab);
+        eprintln!("[phase1] listing channel: {target_url} (limit={limit})");
 
         let mut child = Command::new(&self.yt_dlp_path)
             .args([
@@ -71,7 +97,7 @@ impl YoutubeBackend for YtdlpBackend {
                 "--socket-timeout", "30",
                 "--extractor-args", "youtube:skip=dash,hls,translated_subs;player_client=android_vr;player_skip=configs,js",
                 &format!("--playlist-end={limit}"),
-                url,
+                &target_url,
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -92,7 +118,7 @@ impl YoutubeBackend for YtdlpBackend {
         }
 
         child.wait()?;
-        println!(
+        eprintln!(
             "[phase1] finished listing in {:.2?}. Found {} entries",
             start_time.elapsed(),
             entries.len()

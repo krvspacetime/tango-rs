@@ -1,3 +1,3 @@
 pub mod backend;
-pub mod video;
+pub mod subtitle;
 pub mod ytdlp;

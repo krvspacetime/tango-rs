@@ -1,8 +1,13 @@
+use crate::models::events::Event;
 use argh::FromArgs;
 
 #[derive(FromArgs, PartialEq, Debug)]
 /// Tango: A lightweight YouTube metadata harvesting tool.
 pub struct Args {
+    #[argh(option, default = "String::from(\"ytdlp\")")]
+    /// backend engine to use: 'ytdlp' or 'v3' (default: ytdlp).
+    pub backend: String,
+
     #[argh(subcommand)]
     pub subcommand: Subcommand,
 }
@@ -37,7 +42,29 @@ pub struct ChannelCommand {
     /// limit the number of channel entries to harvest (default: 5).
     pub limit: u64,
 
+    #[argh(option, default = "String::from(\"videos\")")]
+    /// channel tab to collect: 'videos', 'shorts', or 'live' (default: videos).
+    pub tab: String,
+
     #[argh(option, default = "String::from(\"output.json\")")]
     /// path to save the output JSON (default: output.json).
     pub output: String,
+}
+
+// Maps command structures cleanly to core Application Events
+impl From<Subcommand> for Event {
+    fn from(sub: Subcommand) -> Self {
+        match sub {
+            Subcommand::Video(cmd) => Event::HarvestVideo {
+                url: cmd.url,
+                output: cmd.output,
+            },
+            Subcommand::Channel(cmd) => Event::HarvestChannel {
+                url: cmd.url,
+                limit: cmd.limit,
+                tab: cmd.tab,
+                output: cmd.output,
+            },
+        }
+    }
 }
