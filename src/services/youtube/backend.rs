@@ -9,3 +9,8 @@ pub trait YoutubeBackend {
         tab: &str,
     ) -> anyhow::Result<Vec<ChannelEntry>>;
 }
+
+pub enum YoutubeBackendType {
+    V3,
+    Ytdlp,
+}

@@ -1,7 +1,7 @@
 use sea_orm::{DatabaseConnection, EntityTrait};
 use std::time::Instant;
 
-use crate::models::entities::video::{ActiveModel, Column, Entity};
+use crate::entities::video::{ActiveModel, Column, Entity};
 use crate::models::youtube::VideoRecord;
 
 pub async fn save_records(
