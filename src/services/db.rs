@@ -4,7 +4,6 @@ use std::time::Instant;
 use crate::models::entities::video::{ActiveModel, Column, Entity};
 use crate::models::youtube::VideoRecord;
 
-/// Writes or updates collected records in the PostgreSQL database using an upsert
 pub async fn save_records(
     db_conn: &DatabaseConnection,
     records: Vec<VideoRecord>,

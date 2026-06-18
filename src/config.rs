@@ -1,8 +1,7 @@
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
+use crate::constants::{DEFAULT_YTDLP, DEFAULT_DB_HOST};
 
-const DEFAULT_YTDLP: &str = "yt-dlp.exe";
-const DEFAULT_DB_HOST: &str = "localhost";
 
 pub struct AppConfig {
     db_username: String,

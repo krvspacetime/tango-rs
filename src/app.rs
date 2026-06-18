@@ -61,7 +61,6 @@ impl<B: YoutubeBackend> App<B> {
                     video_start.elapsed()
                 );
 
-                self.save_json_file(output_path, &records)?;
                 save_records(&self.db_conn, records).await?;
             }
             Err(e) => eprintln!("[error] failed to extract {url}: {e}"),
@@ -128,21 +127,9 @@ impl<B: YoutubeBackend> App<B> {
         }
 
         if !records.is_empty() {
-            self.save_json_file(output_path, &records)?;
             save_records(&self.db_conn, records).await?;
         }
 
-        Ok(())
-    }
-
-    fn save_json_file(&self, path: &str, records: &[VideoRecord]) -> anyhow::Result<()> {
-        let save_start = Instant::now();
-        let json = serde_json::to_string_pretty(records)?;
-        std::fs::write(path, json)?;
-        eprintln!(
-            "[timing] serialized and wrote JSON file in {:.2?}",
-            save_start.elapsed()
-        );
         Ok(())
     }
 }

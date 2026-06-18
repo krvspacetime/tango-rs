@@ -1,1 +1,2 @@
-pub const DEFAULT_OUTPUT_PATH: &str = "out/output.json";
+pub const DEFAULT_YTDLP: &str = "yt-dlp.exe";
+pub const DEFAULT_DB_HOST: &str = "localhost";
