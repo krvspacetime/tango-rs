@@ -1,16 +1,14 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)] // Added Clone
 pub struct Thumbnail {
     pub url: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)] // Added Clone
 pub struct SubtitleVariant {
     pub ext: Option<String>,
     pub url: Option<String>,
@@ -20,7 +18,6 @@ pub struct SubtitleVariant {
 
 impl SubtitleVariant {
     pub fn is_native(&self) -> bool {
-        // tlang in the URL means it's a translation, not a native track
         match &self.url {
             Some(url) => !url.contains("tlang="),
             None => true,
@@ -28,7 +25,7 @@ impl SubtitleVariant {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)] // Added Clone
 pub struct ChannelEntry {
     pub id: String,
     pub title: String,
@@ -48,12 +45,9 @@ pub struct ChannelEntry {
     pub playlist_id: Option<String>,
     pub playlist_title: Option<String>,
     pub playlist_index: Option<u64>,
-
-    #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Clone)] // Added Clone
 pub struct VideoDetail {
     pub id: String,
     pub title: String,
@@ -67,7 +61,7 @@ pub struct VideoDetail {
     pub like_count: Option<u64>,
     pub comment_count: Option<u64>,
     pub upload_date: Option<String>,
-    pub timestamp: Option<i64>,
+    pub timestamp: Option<i64>, // Epoch timestamp (we will convert this to timestamp with time zone)
     pub description: Option<String>,
     pub tags: Option<Vec<String>>,
     pub categories: Option<Vec<String>>,
@@ -80,36 +74,19 @@ pub struct VideoDetail {
     pub subtitles: Option<HashMap<String, Vec<SubtitleVariant>>>,
     #[serde(skip_serializing)]
     pub automatic_captions: Option<HashMap<String, Vec<SubtitleVariant>>>,
-
-    // swallow bulk fields we never need
-    #[serde(default, deserialize_with = "ignore_any")]
-    pub formats: (),
-    #[serde(default, deserialize_with = "ignore_any")]
-    pub requested_formats: (),
-    #[serde(default, deserialize_with = "ignore_any")]
-    pub requested_downloads: (),
-    #[serde(default, deserialize_with = "ignore_any")]
-    pub fragments: (),
-    #[serde(default, deserialize_with = "ignore_any")]
-    pub heatmap: (),
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)] // Added Clone
 pub struct SubtitleAvailability {
     pub manual_langs: Vec<String>,
-    pub auto_langs: Vec<String>, // native only, no translations
+    pub auto_langs: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)] // Added Clone
 pub struct VideoRecord {
     pub playlist_id: Option<String>,
     pub playlist_title: Option<String>,
     pub playlist_index: Option<u64>,
-
     pub detail: VideoDetail,
     pub subtitle_availability: SubtitleAvailability,
-}
-
-fn ignore_any<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
-    serde::de::IgnoredAny::deserialize(d).map(|_| ())
 }

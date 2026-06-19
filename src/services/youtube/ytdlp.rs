@@ -16,7 +16,6 @@ impl YtdlpBackend {
     }
 }
 
-/// Helper to resolve the correct tab URL suffix specifically for yt-dlp web queries.
 fn normalize_channel_url(url: &str, tab: &str) -> String {
     let trimmed = url.trim_end_matches('/');
 
@@ -81,8 +80,6 @@ impl YoutubeBackend for YtdlpBackend {
         tab: &str,
     ) -> anyhow::Result<Vec<ChannelEntry>> {
         let start_time = Instant::now();
-
-        // 1. Resolve normalized target URL for yt-dlp
         let target_url = normalize_channel_url(url, tab);
         eprintln!("[phase1] listing channel: {target_url} (limit={limit})");
 

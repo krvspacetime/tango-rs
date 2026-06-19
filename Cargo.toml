@@ -13,3 +13,4 @@ tokio = { version = "1.52.3", features = ["full"] }
 argh = "0.1.19"
 reqwest = { version = "0.12", features = ["json"] }
 cls = "0.1.0"
+chrono = { version = "0.4.45", features = ["serde"] }

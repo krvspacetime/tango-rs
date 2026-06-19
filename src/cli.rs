@@ -1,12 +1,33 @@
 use crate::models::events::Event;
 use argh::FromArgs;
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YoutubeBackendType {
+    Ytdlp,
+    V3,
+}
+
+// Teach argh how to parse our typed enum directly from cli arguments
+impl argh::FromArgValue for YoutubeBackendType {
+    fn from_arg_value(value: &str) -> Result<Self, String> {
+        match value.to_lowercase().as_str() {
+            "ytdlp" | "yt-dlp" => Ok(Self::Ytdlp),
+            "v3" | "youtube-v3" => Ok(Self::V3),
+            _ => Err(format!(
+                "Invalid backend '{}'. Choose 'ytdlp' or 'v3'.",
+                value
+            )),
+        }
+    }
+}
 
 #[derive(FromArgs, PartialEq, Debug)]
 /// Tango: A lightweight YouTube metadata harvesting tool.
 pub struct Args {
-    #[argh(option, default = "String::from(\"ytdlp\")")]
+    #[argh(option, default = "YoutubeBackendType::Ytdlp")]
     /// backend engine to use: 'ytdlp' or 'v3' (default: ytdlp).
-    pub backend: String,
+    pub backend: YoutubeBackendType,
 
     #[argh(subcommand)]
     pub subcommand: Subcommand,
@@ -51,7 +72,6 @@ pub struct ChannelCommand {
     pub output: String,
 }
 
-// Maps command structures cleanly to core Application Events
 impl From<Subcommand> for Event {
     fn from(sub: Subcommand) -> Self {
         match sub {

@@ -8,83 +8,104 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: String,
+    pub channel_id: String,
     pub title: String,
-    pub webpage_url: Option<String>,
-    pub duration: Option<f64>,
-    pub duration_string: Option<String>,
-    pub channel_id: Option<String>,
-    pub channel_name: Option<String>,
-    pub uploader_id: Option<String>,
+    #[sea_orm(column_type = "Text")]
+    pub description: String,
+    pub published_at: DateTimeWithTimeZone,
+    pub thumbnail_url: String,
+    #[sea_orm(column_type = "JsonBinary", nullable)]
+    pub thumbnails: Option<serde_json::Value>,
+    pub duration: Option<String>,
+    #[sea_orm(column_type = "JsonBinary", nullable)]
+    pub tags: Option<serde_json::Value>,
+    pub category_id: Option<String>,
     pub view_count: Option<i64>,
     pub like_count: Option<i64>,
     pub comment_count: Option<i64>,
-    pub upload_date: Option<String>,
-    pub timestamp: Option<i64>,
-    #[sea_orm(column_type = "Text", nullable)]
-    pub description: Option<String>,
-    pub age_limit: Option<i32>,
-    pub is_live: Option<bool>,
-    pub was_live: Option<bool>,
-
-    // Playlist/Listing Metadata
-    pub playlist_id: Option<String>,
-    pub playlist_title: Option<String>,
-    pub playlist_index: Option<i64>,
-
-    // JSONB Columns
-    #[sea_orm(column_type = "JsonBinary", nullable)]
-    pub subtitle_availability: Option<serde_json::Value>,
-
-    #[sea_orm(column_type = "JsonBinary", nullable)]
-    pub thumbnails: Option<serde_json::Value>,
-
-    #[sea_orm(column_type = "JsonBinary", nullable)]
-    pub tags: Option<serde_json::Value>,
-
-    #[sea_orm(column_type = "JsonBinary", nullable)]
-    pub categories: Option<serde_json::Value>,
+    pub default_language: Option<String>,
+    pub live_broadcast_content: Option<String>,
+    pub stats_refreshed_at: Option<DateTimeWithTimeZone>,
+    pub created_at: DateTimeWithTimeZone,
+    pub updated_at: DateTimeWithTimeZone,
+    pub transcript_status: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+pub enum Relation {
+    #[sea_orm(
+        belongs_to = "super::channel::Entity",
+        from = "Column::ChannelId",
+        to = "super::channel::Column::Id"
+    )]
+    Channel,
+}
+
+impl Related<super::channel::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Channel.def() // Changed from .into_ref() to .def()
+    }
+}
 
 impl ActiveModelBehavior for ActiveModel {}
 
+// ---------------------------------------------------------------------------
+// Conversion Logic
+// ---------------------------------------------------------------------------
 impl From<VideoRecord> for ActiveModel {
     fn from(record: VideoRecord) -> Self {
         let detail = record.detail;
 
-        // Serialize complex fields into raw serde_json Values
-        let subtitle_availability = serde_json::to_value(&record.subtitle_availability).ok();
-        let thumbnails = serde_json::to_value(&detail.thumbnails).ok();
-        let tags = serde_json::to_value(&detail.tags).ok();
-        let categories = serde_json::to_value(&detail.categories).ok();
+        // Convert raw UNIX epoch seconds (e.g. 1704067200) directly to DateTimeWithTimeZone
+        let published_at = match detail.timestamp {
+            Some(ts) => {
+                let utc_dt =
+                    chrono::DateTime::from_timestamp(ts, 0).unwrap_or_else(|| chrono::Utc::now());
+                utc_dt.with_timezone(&chrono::FixedOffset::east_opt(0).unwrap())
+            }
+            None => chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap()),
+        };
+
+        // Extract the best available thumbnail URL
+        let thumbnail_url = detail
+            .thumbnails
+            .as_ref()
+            .and_then(|t| t.first())
+            .map(|t| t.url.clone())
+            .unwrap_or_else(|| "".to_string());
+
+        let thumbnails_json = serde_json::to_value(&detail.thumbnails).ok();
+        let tags_json = serde_json::to_value(&detail.tags).ok();
+        let description = detail.description.unwrap_or_default();
+
+        let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
 
         ActiveModel {
             id: Set(detail.id),
+            channel_id: Set(detail
+                .channel_id
+                .unwrap_or_else(|| "unknown_channel".to_string())),
             title: Set(detail.title),
-            webpage_url: Set(detail.webpage_url),
-            duration: Set(detail.duration),
-            duration_string: Set(detail.duration_string),
-            channel_id: Set(detail.channel_id),
-            channel_name: Set(detail.channel),
-            uploader_id: Set(detail.uploader_id),
+            description: Set(description),
+            published_at: Set(published_at),
+            thumbnail_url: Set(thumbnail_url),
+            thumbnails: Set(thumbnails_json),
+            duration: Set(detail.duration_string), // Map yt-dlp duration string to text column
+            tags: Set(tags_json),
+            category_id: Set(detail.categories.and_then(|c| c.first().cloned())),
             view_count: Set(detail.view_count.map(|v| v as i64)),
             like_count: Set(detail.like_count.map(|v| v as i64)),
             comment_count: Set(detail.comment_count.map(|v| v as i64)),
-            upload_date: Set(detail.upload_date),
-            timestamp: Set(detail.timestamp),
-            description: Set(detail.description),
-            age_limit: Set(detail.age_limit.map(|v| v as i32)),
-            is_live: Set(detail.is_live),
-            was_live: Set(detail.was_live),
-            playlist_id: Set(record.playlist_id),
-            playlist_title: Set(record.playlist_title),
-            playlist_index: Set(record.playlist_index.map(|v| v as i64)),
-            subtitle_availability: Set(subtitle_availability),
-            thumbnails: Set(thumbnails),
-            tags: Set(tags),
-            categories: Set(categories),
+            default_language: Set(None),
+            live_broadcast_content: Set(Some(if detail.is_live.unwrap_or(false) {
+                "live".to_string()
+            } else {
+                "none".to_string()
+            })),
+            stats_refreshed_at: Set(Some(now)),
+            created_at: Set(now),
+            updated_at: Set(now),
+            transcript_status: Set("pending".to_string()),
         }
     }
 }
