@@ -17,13 +17,13 @@ async fn main() -> anyhow::Result<()> {
     // 1. Load configuration
     let config = AppConfig::load()?;
 
-    // 2. Parse CLI options using argh (typed enum is outputted directly)
+    // 2. Parse CLI options using argh
     let args: cli::Args = argh::from_env();
 
     // 3. Map subcommand structure to a runtime event
     let event: Event = args.subcommand.into();
 
-    // 4. Instantiates selected backend at compile-time using the parsed enum
+    // 4. Instantiates backend and executes dispatch based on runtime CLI flag
     match args.backend {
         YoutubeBackendType::V3 => {
             anyhow::bail!("YouTube v3 API backend is not implemented yet!");

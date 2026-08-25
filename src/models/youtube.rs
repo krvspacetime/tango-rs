@@ -1,14 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Deserialize, Serialize, Clone)] // Added Clone
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Thumbnail {
     pub url: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)] // Added Clone
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct SubtitleVariant {
     pub ext: Option<String>,
     pub url: Option<String>,
@@ -25,7 +25,7 @@ impl SubtitleVariant {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)] // Added Clone
+#[derive(Debug, Deserialize, Clone)]
 pub struct ChannelEntry {
     pub id: String,
     pub title: String,
@@ -47,7 +47,7 @@ pub struct ChannelEntry {
     pub playlist_index: Option<u64>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)] // Added Clone
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct VideoDetail {
     pub id: String,
     pub title: String,
@@ -61,7 +61,7 @@ pub struct VideoDetail {
     pub like_count: Option<u64>,
     pub comment_count: Option<u64>,
     pub upload_date: Option<String>,
-    pub timestamp: Option<i64>, // Epoch timestamp (we will convert this to timestamp with time zone)
+    pub timestamp: Option<i64>,
     pub description: Option<String>,
     pub tags: Option<Vec<String>>,
     pub categories: Option<Vec<String>>,
@@ -76,17 +76,39 @@ pub struct VideoDetail {
     pub automatic_captions: Option<HashMap<String, Vec<SubtitleVariant>>>,
 }
 
-#[derive(Debug, Serialize, Clone)] // Added Clone
+#[derive(Debug, Serialize, Clone)]
 pub struct SubtitleAvailability {
     pub manual_langs: Vec<String>,
     pub auto_langs: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Clone)] // Added Clone
+#[derive(Debug, Serialize, Clone)]
 pub struct VideoRecord {
     pub playlist_id: Option<String>,
     pub playlist_title: Option<String>,
     pub playlist_index: Option<u64>,
     pub detail: VideoDetail,
     pub subtitle_availability: SubtitleAvailability,
+}
+
+// --- Playlist parsing models mapped to yt-dlp metadata --
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct PlaylistDetail {
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub channel_id: Option<String>,
+    pub channel: Option<String>,
+    pub thumbnails: Option<Vec<Thumbnail>>,
+    pub entries: Option<Vec<PlaylistVideoEntry>>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct PlaylistVideoEntry {
+    pub id: String,
+    pub title: String,
+    pub url: Option<String>,
+    #[serde(rename = "playlist_index")]
+    pub position: Option<i32>,
 }

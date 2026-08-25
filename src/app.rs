@@ -4,15 +4,15 @@ use tokio::sync::mpsc::{Sender, channel};
 use tokio::task::JoinHandle;
 
 use crate::config::AppConfig;
-use crate::models::events::Event;
-use crate::models::youtube::VideoRecord;
+use crate::models::events::{DbAction, Event};
+use crate::models::youtube::{PlaylistDetail, VideoRecord};
 use crate::services::db::DbService;
 use crate::services::youtube::backend::YoutubeBackend;
 use crate::services::youtube::subtitle::inspect_subtitles;
 
 pub struct App<B: YoutubeBackend> {
     backend: B,
-    tx: Sender<VideoRecord>,
+    tx: Sender<DbAction>,
     db_handle: Option<JoinHandle<()>>,
 }
 
@@ -21,15 +21,32 @@ impl<B: YoutubeBackend> App<B> {
         let db_conn = sea_orm::Database::connect(config.postgres_connection_string()).await?;
         let db_service = Arc::new(DbService::new(db_conn));
 
-        // Create an out-of-band queue buffer
-        let (tx, mut rx) = channel::<VideoRecord>(100);
+        // Create universal Database Action Queue
+        let (tx, mut rx) = channel::<DbAction>(200);
 
-        // Spawn out-of-band database consumer thread
+        // Spawn a single background Database Writer Task
         let db_worker_service = Arc::clone(&db_service);
         let db_handle = tokio::spawn(async move {
-            while let Some(record) = rx.recv().await {
-                if let Err(e) = db_worker_service.save_records(vec![record]).await {
-                    eprintln!("[db-queue][error] failed to save record: {}", e);
+            while let Some(action) = rx.recv().await {
+                let res = match action {
+                    DbAction::SaveVideo(record) => {
+                        db_worker_service.save_records(vec![record]).await
+                    }
+                    DbAction::SavePlaylist(playlist) => {
+                        db_worker_service.save_playlist(playlist).await
+                    }
+                    DbAction::SavePlaylistVideoRelation {
+                        playlist_id,
+                        video_id,
+                        position,
+                    } => {
+                        db_worker_service
+                            .save_playlist_video_relation(playlist_id, video_id, position)
+                            .await
+                    }
+                };
+                if let Err(e) = res {
+                    eprintln!("[db-queue][error] failed to process write: {}", e);
                 }
             }
             eprintln!("[db-queue] queue processed completely. shutting down...");
@@ -47,19 +64,40 @@ impl<B: YoutubeBackend> App<B> {
             Event::HarvestVideo { url, output } => {
                 self.handle_harvest_video(&url, &output).await?;
             }
+            Event::HarvestPlaylist {
+                url,
+                collect_videos,
+                video_limit,
+                output,
+            } => {
+                self.handle_harvest_playlist(&url, collect_videos, video_limit, &output)
+                    .await?;
+            }
             Event::HarvestChannel {
                 url,
                 limit,
                 tab,
+                collect_playlists,
+                playlist_limit,
+                collect_videos,
+                video_limit,
                 output,
             } => {
-                self.handle_harvest_channel(&url, limit, &tab, &output)
-                    .await?;
+                self.handle_harvest_channel(
+                    &url,
+                    limit,
+                    &tab,
+                    collect_playlists,
+                    playlist_limit,
+                    collect_videos,
+                    video_limit,
+                    &output,
+                )
+                .await?;
             }
             Event::SaveToDatabase { records } => {
-                // If we get bulk writes, feed them directly to our queue sender
                 for record in records {
-                    let _ = self.tx.send(record).await;
+                    let _ = self.tx.send(DbAction::SaveVideo(record)).await;
                 }
             }
         }
@@ -88,12 +126,81 @@ impl<B: YoutubeBackend> App<B> {
 
                 self.save_json_file(output_path, &records)?;
 
-                // Direct non-blocking queue dispatch (No Recursion!)
                 if let Some(record) = records.into_iter().next() {
-                    let _ = self.tx.send(record).await;
+                    let _ = self.tx.send(DbAction::SaveVideo(record)).await;
                 }
             }
             Err(e) => eprintln!("[error] failed to extract {url}: {e}"),
+        }
+
+        Ok(())
+    }
+
+    /// Handles single-playlist harvesting [3.1.2]
+    async fn handle_harvest_playlist(
+        &self,
+        url: &str,
+        collect_videos: bool,
+        video_limit: u64,
+        output_path: &str,
+    ) -> anyhow::Result<()> {
+        eprintln!(
+            "[event] handling HarvestPlaylist for: {} (collect_videos: {})",
+            url, collect_videos
+        );
+
+        let playlist = self.backend.extract_playlist_metadata(url).await?;
+
+        // 1. Dispatch parent playlist details into background DB task [3.1.2]
+        let _ = self.tx.send(DbAction::SavePlaylist(playlist.clone())).await;
+
+        let mut harvested_records = Vec::new();
+
+        // 2. Opt-in: Fetch individual video details sequentially up to limit [3.1.2]
+        if collect_videos {
+            if let Some(mut entries) = playlist.entries {
+                entries.truncate(video_limit as usize);
+                eprintln!(
+                    "[playlist] processing {} videos inside playlist...",
+                    entries.len()
+                );
+
+                for entry in entries {
+                    let video_url = format!("https://www.youtube.com/watch?v={}", entry.id);
+                    eprintln!("[playlist] pulling video: {}", entry.title);
+
+                    match self.backend.extract_video(&video_url).await {
+                        Ok(detail) => {
+                            let subtitle_availability = inspect_subtitles(&detail);
+                            let record = VideoRecord {
+                                playlist_id: Some(playlist.id.clone()),
+                                playlist_title: Some(playlist.title.clone()),
+                                playlist_index: entry.position.map(|p| p as u64),
+                                detail,
+                                subtitle_availability,
+                            };
+
+                            harvested_records.push(record.clone());
+
+                            // Schedule asynchronous, concurrent writes to the database
+                            let _ = self.tx.send(DbAction::SaveVideo(record)).await;
+                            let _ = self
+                                .tx
+                                .send(DbAction::SavePlaylistVideoRelation {
+                                    playlist_id: playlist.id.clone(),
+                                    video_id: entry.id,
+                                    position: entry.position.unwrap_or(0),
+                                })
+                                .await;
+                        }
+                        Err(e) => eprintln!("[playlist][warn] failed to pull {}: {e}", entry.id),
+                    }
+                }
+            }
+        }
+
+        if !harvested_records.is_empty() {
+            self.save_json_file(output_path, &harvested_records)?;
         }
 
         Ok(())
@@ -104,33 +211,24 @@ impl<B: YoutubeBackend> App<B> {
         url: &str,
         limit: u64,
         tab: &str,
+        collect_playlists: bool,
+        playlist_limit: u64,
+        collect_videos: bool,
+        video_limit: u64,
         output_path: &str,
     ) -> anyhow::Result<()> {
-        eprintln!(
-            "[event] handling HarvestChannel for: {} (tab: {})",
-            url, tab
-        );
+        eprintln!("[event] handling HarvestChannel for: {}", url);
         let mut records = Vec::new();
 
+        // Step 1: Harvest standard channel uploads tab
         let mut entries = self.backend.extract_channel(url, limit, tab).await?;
         entries.truncate(limit as usize);
 
         for (i, entry) in entries.iter().enumerate() {
             let watch_url = match entry.webpage_url.as_deref().or(entry.url.as_deref()) {
                 Some(u) => u.to_string(),
-                None => {
-                    eprintln!("[phase2] skipping entry {} — no url", entry.id);
-                    continue;
-                }
+                None => continue,
             };
-
-            eprintln!(
-                "[phase2] ({}/{}) extracting: {} — {}",
-                i + 1,
-                entries.len(),
-                entry.id,
-                entry.title
-            );
 
             let video_start = Instant::now();
             match self.backend.extract_video(&watch_url).await {
@@ -145,18 +243,33 @@ impl<B: YoutubeBackend> App<B> {
                     };
 
                     records.push(record.clone());
-
-                    // Fire off record into the background queue immediately
-                    // This lets us start the next slow yt-dlp download concurrently!
-                    let _ = self.tx.send(record).await;
-
-                    eprintln!(
-                        "  -> [timing] completed video {} in {:.2?}",
-                        entry.id,
-                        video_start.elapsed()
-                    );
+                    let _ = self.tx.send(DbAction::SaveVideo(record)).await;
                 }
                 Err(e) => eprintln!("[phase2][warn] failed {}: {e}", entry.id),
+            }
+        }
+
+        // Step 2: Opt-In Playlist Harvesting
+        if collect_playlists {
+            match self
+                .backend
+                .extract_channel_playlists(url, playlist_limit)
+                .await
+            {
+                Ok(mut playlists) => {
+                    playlists.truncate(playlist_limit as usize);
+                    for playlist in playlists {
+                        // Forward playlist details to our non-blocking queue
+                        self.handle_harvest_playlist(
+                            &format!("https://www.youtube.com/playlist?list={}", playlist.id),
+                            collect_videos,
+                            video_limit,
+                            "playlists_tmp.json",
+                        )
+                        .await?;
+                    }
+                }
+                Err(e) => eprintln!("[channel-playlists][error] failed to list playlists: {e}"),
             }
         }
 
@@ -178,11 +291,8 @@ impl<B: YoutubeBackend> App<B> {
         Ok(())
     }
 
-    /// Explicitly closes the background channel and awaits the DB flush task to complete safely.
     pub async fn shutdown(mut self) {
-        // Dropping our internal clone of the sender signals to the background worker loop
-        // that no more writes are incoming, causing the loop to exit cleanly.
-        drop(self.tx);
+        drop(self.tx); // Signal queue loop to exit
 
         if let Some(handle) = self.db_handle.take() {
             let _ = handle.await;

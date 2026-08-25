@@ -1,6 +1,5 @@
 use crate::models::events::Event;
 use argh::FromArgs;
-use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YoutubeBackendType {
@@ -8,7 +7,6 @@ pub enum YoutubeBackendType {
     V3,
 }
 
-// Teach argh how to parse our typed enum directly from cli arguments
 impl argh::FromArgValue for YoutubeBackendType {
     fn from_arg_value(value: &str) -> Result<Self, String> {
         match value.to_lowercase().as_str() {
@@ -37,6 +35,7 @@ pub struct Args {
 #[argh(subcommand)]
 pub enum Subcommand {
     Video(VideoCommand),
+    Playlist(PlaylistCommand),
     Channel(ChannelCommand),
 }
 
@@ -53,19 +52,55 @@ pub struct VideoCommand {
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "playlist")]
+/// Extract metadata for a specific playlist.
+pub struct PlaylistCommand {
+    #[argh(positional)]
+    pub url: String,
+
+    #[argh(switch)]
+    /// whether to also extract the videos associated with this playlist.
+    pub collect_videos: bool,
+
+    #[argh(option, default = "5")]
+    /// limit on how many videos to collect inside this playlist (default: 5).
+    pub video_limit: u64,
+
+    #[argh(option, default = "String::from(\"output.json\")")]
+    /// path to save the output JSON (default: output.json).
+    pub output: String,
+}
+
+#[derive(FromArgs, PartialEq, Debug)]
 #[argh(subcommand, name = "channel")]
-/// Extract metadata for all videos in a channel.
+/// Extract metadata for a channel.
 pub struct ChannelCommand {
     #[argh(positional)]
     pub url: String,
 
     #[argh(option, default = "5")]
-    /// limit the number of channel entries to harvest (default: 5).
+    /// limit the number of channel entries (standard videos) to harvest (default: 5).
     pub limit: u64,
 
     #[argh(option, default = "String::from(\"videos\")")]
     /// channel tab to collect: 'videos', 'shorts', or 'live' (default: videos).
     pub tab: String,
+
+    #[argh(switch)]
+    /// whether to also discover and collect playlists owned by this channel.
+    pub collect_playlists: bool,
+
+    #[argh(option, default = "5")]
+    /// limit on how many playlists to collect (default: 5).
+    pub playlist_limit: u64,
+
+    #[argh(switch)]
+    /// whether to also extract the videos belonging to discovered playlists (requires --collect-playlists).
+    pub collect_videos: bool,
+
+    #[argh(option, default = "5")]
+    /// limit on how many videos to collect per playlist (default: 5).
+    pub video_limit: u64,
 
     #[argh(option, default = "String::from(\"output.json\")")]
     /// path to save the output JSON (default: output.json).
@@ -79,12 +114,23 @@ impl From<Subcommand> for Event {
                 url: cmd.url,
                 output: cmd.output,
             },
+            Subcommand::Playlist(cmd) => Event::HarvestPlaylist {
+                url: cmd.url,
+                collect_videos: cmd.collect_videos,
+                video_limit: cmd.video_limit,
+                output: cmd.output,
+            },
             Subcommand::Channel(cmd) => Event::HarvestChannel {
                 url: cmd.url,
                 limit: cmd.limit,
                 tab: cmd.tab,
+                collect_playlists: cmd.collect_playlists,
+                playlist_limit: cmd.playlist_limit,
+                collect_videos: cmd.collect_videos,
+                video_limit: cmd.video_limit,
                 output: cmd.output,
             },
         }
     }
 }
+
