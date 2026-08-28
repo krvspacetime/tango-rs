@@ -1,4 +1,4 @@
 /target
 .env
 yt-dlp.exe
-docs/
+# Project documentation is tracked.
