@@ -20,9 +20,11 @@ CLI (argh)
 
 `src/services/youtube/backend.rs` defines the source boundary. The `YoutubeBackend` trait currently offers operations for detailed video extraction, channel-entry listing, playlist metadata extraction, and channel-playlist discovery. `YtdlpBackend` implements it by starting `yt-dlp`, consuming stdout as JSON lines (or one JSON document for a playlist), and deserializing the result into models in `src/models/youtube.rs`.
 
+Every yt-dlp invocation also passes `--ies`, which is yt-dlp's alias for `--use-extractors` — an extractor allowlist, **not** a synonym for `--ignore-errors`. Three call sites pass `--ies "youtube:tab,youtube"`; `extract_playlist_metadata` passes only `--ies youtube`, which excludes the `youtube:tab` extractor that serves playlist URLs and therefore fails for every playlist. See [todo.md](todo.md#1---ies-is---use-extractors-not---ignore-errors--p0).
+
 `src/services/db.rs` is the persistence adapter. SeaORM entities in `src/entities/` map to `channels`, `videos`, `playlists`, and `playlist_videos`. The service creates channel stubs to satisfy foreign keys and uses PostgreSQL conflict clauses to upsert videos and playlists; playlist membership is keyed by `(playlist_id, video_id)`.
 
-The schema models a channel owning videos and playlists, with a join table for ordered playlist membership. It also reserves transcript tables and generated full-text-search vectors, although the application does not yet write transcripts or query search.
+The schema models a channel owning videos and playlists, with a join table for ordered playlist membership. It also reserves transcript tables and generated full-text-search vectors. The `fts` columns on `videos` and `playlists` are `GENERATED ALWAYS AS ... STORED` tsvectors, so PostgreSQL maintains them on every write and the application never queries or updates them — tango-rs currently has no code path that reads `fts`, and the transcript tables are never written to. `docs/initial_schema.sql` is executable and applies cleanly; it also creates the GIN indexes the `fts` columns need to be usable at scale.
 
 ## What is solid so far
 
@@ -35,16 +37,21 @@ The schema models a channel owning videos and playlists, with a join table for o
 
 ## Present limitations and risks
 
-- **No migrations:** `docs/initial_schema.sql` is a reference document, not an executable migration. A new developer cannot bootstrap a guaranteed-compatible database from the repository alone.
+- **No migrations:** `docs/initial_schema.sql` is the only schema artifact. It is now executable and idempotent, and is applied manually, but there is no version tracking, so nothing can detect or repair a drifted database.
+- **Playlist harvesting is broken:** `extract_playlist_metadata` restricts yt-dlp to the `youtube` extractor, but playlist URLs require `youtube:tab`. Every `playlist` invocation and every `channel --collect-playlists` run fails.
 - **No automated test coverage:** subprocess parsing, URL normalization, database upserts, and CLI behavior are untested.
 - **The app always requires PostgreSQL:** there is no JSON-only mode or connection health command, even for a simple metadata fetch.
 - **Error reporting is incomplete:** extraction errors are usually printed and then treated as successful command completion; queued database write errors are logged by the worker but are not propagated to the caller.
 - **The writer is serial, not concurrent:** it protects the database from unbounded writes, but slower playlist/channel harvests can block on a full queue. Individual detailed-video fetches are also sequential.
 - **Output semantics need tightening:** playlist-only collection has no JSON snapshot; nested playlist collection overwrites `playlists_tmp.json`; and channel output includes only channel-tab videos, not nested playlist records.
-- **Data fidelity is partial:** channel rows are stubs, playlist timestamps/privacy are synthesized, the first thumbnail is treated as the primary thumbnail, and several available yt-dlp fields are not persisted. `unknown_channel` can conflict with foreign-key expectations because no matching stub is created when a source omits a channel ID.
+- **Data fidelity is partial:** channel rows are stubs with no statistics, playlist timestamps/privacy are synthesized, the first thumbnail is treated as the primary thumbnail, uploads playlist membership is never recorded, and several available yt-dlp fields are not persisted. `unknown_channel` can conflict with foreign-key expectations because no matching stub is created when a source omits a channel ID.
 - **Runtime configuration is intentionally narrow:** tango-rs does not search `PATH` for yt-dlp and passes `--ignore-config`, which is predictable but means private/authenticated content needs an explicit future configuration design.
 
 ## Recommended next work
+
+The prioritized, verified version of this list is in [todo.md](todo.md), which
+reorders it by effort against the "harvest a whole channel with FTS" goal. In
+brief:
 
 1. Add versioned SeaORM migrations and a documented `migrate` command or startup migration policy. The migrations should create the generated FTS columns, indexes, foreign keys, and transcript tables exactly as expected by the entities.
 2. Add a `doctor`/`health` CLI command that validates the yt-dlp executable, PostgreSQL connection, schema version, and required tables without harvesting content.
@@ -53,6 +60,8 @@ The schema models a channel owning videos and playlists, with a join table for o
 5. Add tests around CLI parsing, channel URL normalization, subtitle inspection, yt-dlp JSON fixtures, and Postgres integration/upsert behavior. Run the latter against a disposable PostgreSQL instance in CI.
 6. Decide on throughput policy: preserve sequential collection for low rate pressure, or add bounded concurrent extraction with retries, cancellation, rate limiting, and clear queue backpressure metrics.
 7. Finish data modeling: distinguish unknown values from fabricated values, perform real channel refreshes, define transcript ingestion/status transitions, and add indexes/search queries that make the FTS columns useful.
+
+Two items are not on that list because they are prerequisites for the channel-level goal rather than general hygiene: fixing the `--ies` extractor restriction that breaks playlist harvesting, and adding a search command so the FTS columns are reachable from the tool at all.
 
 ## YouTube Data API v3 as an alternative backend
 

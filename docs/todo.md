@@ -1,0 +1,295 @@
+# Gap analysis and roadmap
+
+Findings from an end-to-end exercise of the prototype on 2026-09-27, against
+`tango-rs` at commit `46fd27f` with `yt-dlp` 2026.06.09 and PostgreSQL 18.
+
+The stated goal is: **harvest a single channel's all public data with FTS,
+end to end.** This document is the honest distance from that goal.
+
+## Status summary
+
+| Capability | State |
+| --- | --- |
+| Compiles | Yes, 9 warnings |
+| `video` harvest end to end | **Works** |
+| `channel` uploads/shorts/live tab | **Works** (bounded by `--limit`) |
+| `channel --collect-playlists` | **Broken** — blocks the goal |
+| `playlist` command | **Broken** — blocks the goal |
+| Channel public metadata (stats, handle) | **Not collected at all** |
+| "All" data in one run | **Not possible** — no unbounded mode, no multi-tab |
+| Uploads playlist membership | **Not recorded** |
+| FTS columns in PostgreSQL | **Work** — verified with `ts_rank` |
+| FTS queryable from the app | **No search command exists** |
+| Schema bootstrap from repo | **Worked once the docs were fixed** — was documented as impossible |
+| Migrations | None |
+| Automated tests | None |
+
+The project is roughly at the "single video and channel tab" milestone. The
+distance to the goal is dominated by one one-line bug, one missing feature
+(no search), and one missing capability (channel metadata).
+
+## Verified working
+
+Recorded so this is not re-litigated, and so regressions are noticed.
+
+- `cargo build` succeeds.
+- `video` harvest works end to end: yt-dlp → JSON snapshot → PostgreSQL upsert
+  → background queue drained. Confirmed against a live video.
+- `channel` with `--limit N` on the `videos` tab works end to end.
+- The generated `fts` columns are correct and searchable. `ts_rank` with
+  `websearch_to_tsquery` returns sensible results over title and description.
+- `docs/initial_schema.sql` **does** apply cleanly in the order written, and is
+  now idempotent. The previous "not meant to be run" warning was wrong and has
+  been removed; the required indexes have been added.
+
+## Blockers
+
+### 1. `--ies` is `--use-extractors`, not `--ignore-errors` — P0
+
+`src/services/youtube/ytdlp.rs`, `extract_playlist_metadata`, passes
+`--ies youtube`. In yt-dlp, `--ies` is the documented alias for
+`--use-extractors`, so this restricts extraction to the `youtube` extractor.
+Playlist URLs are served by `youtube:tab`, which is excluded, so **every**
+playlist fetch fails:
+
+```text
+ERROR: No suitable extractor found for URL https://www.youtube.com/playlist?list=...
+Error: invalid type: null, expected struct PlaylistDetail at line 1 column 4
+```
+
+Reproduced on `@veritasium` with a well-formed 34-character playlist id, so it
+is not a data problem.
+
+The other three call sites already pass `--ies "youtube:tab,youtube"`, which is
+why video and channel-tab harvesting work. The fix is to align the fourth.
+
+This is the single highest-value change in the project: one line, and it
+unblocks the entire playlist half of the goal.
+
+### 2. No way to query FTS from the application — P0 for the goal
+
+The goal is "with FTS", but there is no `search` subcommand, and no code in
+`src/` references `fts` at all. The capability exists in PostgreSQL and is
+unreachable except by hand-writing a `psql` query.
+
+A `search <query>` subcommand needs: a `--limit`, a scope filter
+(`--channel`, `--playlist`), and ranked output. The queries to run are already
+collected in [commands.md](commands.md#full-text-search).
+
+### 3. "All" is not expressible — P0 for the goal
+
+`--limit` is mandatory, forwarded to yt-dlp as `--playlist-end={limit}`, and
+also used to truncate. There is no `--all`, no unbounded mode, and no way to
+harvest a channel's full history without guessing a large number by hand.
+
+Worse, there is no multi-tab mode. Covering a channel's public surface means
+one run per tab (`videos`, `shorts`, `live`, `playlists`), and `posts`,
+`community`, and `about` are not implemented at all. `about` is where
+channel-level statistics live, which compounds gap 4.
+
+The `--limit`/`--playlist-end` design also conflates "stop after N" with
+"fetch N", and nothing records whether a run was truncated. A harvest that
+silently stopped at 5 items looks identical to a channel with 5 videos.
+
+### 4. Channel rows are stubs, so channel public data is never collected — P0 for the goal
+
+`DbService::ensure_channel_stub` writes only `id`, `title`, `thumbnail_url`, and
+timestamps. Verified in the database: every column below is `NULL` for all
+channel rows.
+
+```text
+handle, uploads_playlist_id, thumbnails, subscriber_count, video_count,
+view_count, hidden_subscriber_count, stats_refreshed_at, last_full_sync_at,
+latest_published_at
+```
+
+So "harvest a channel's public data" is not happening at the channel level. The
+schema already has every column; the application simply never populates them.
+Fetching the channel's `/about` tab once per run and upserting it would close
+most of this, and would also give `uploads_playlist_id` and `handle`, which
+unblocks gap 5.
+
+### 5. Uploads playlist membership is never recorded
+
+A channel-tab run upserts videos and sets `videos.channel_id`, but it never:
+
+- creates the channel's `UC…` uploads playlist as a `playlists` row, or
+- writes `playlist_videos` rows for it.
+
+`SELECT count(*) FROM playlist_videos;` returns `0` after a channel-only run.
+The per-video `playlist_id` **is** captured in the in-memory `VideoRecord` and
+lands in the JSON snapshot, but the `From<VideoRecord> for ActiveModel`
+conversion in `src/entities/video.rs` discards it — so the information is
+available and thrown away.
+
+Consequence: "which playlists does this video belong to" is unanswerable for
+uploads, which is the most common question a channel harvest should support.
+
+## Correctness and data integrity
+
+### 6. `unknown_channel` violates the foreign key
+
+`src/entities/video.rs` and `src/services/db.rs` fall back to the literal
+`"unknown_channel"` when a record has no channel id, but
+`ensure_channel_stub` is a no-op when `channel_id` is `None` — so no parent row
+is created and the insert fails on `videos_channel_id_fkey`.
+
+The FK rejection is the correct outcome, but the failure surfaces only as a
+`[db-queue][error]` line the caller never sees (gap 8). Either create a real
+placeholder channel row or make `channel_id` nullable.
+
+### 7. Errors are swallowed; the process nearly always exits 0
+
+- Extraction errors in loops are `eprintln!`'d and skipped (`app.rs`).
+- Queued DB write failures are logged by the worker and never returned.
+- No per-run summary of harvested / skipped / failed counts.
+
+This makes the tool unsafe to automate, and it hides gaps 1 and 6 behind a
+success exit code. A run that collected nothing and a run that collected 500
+videos are indistinguishable from the shell.
+
+### 8. yt-dlp failures surface as confusing deserialization errors
+
+When yt-dlp fails it writes the real reason to stderr and emits `null` on
+stdout. The backend reads the first non-empty stdout line and hands it to serde,
+so the user sees `invalid type: null, expected struct PlaylistDetail` instead of
+the cause. The child's exit status is never checked, and stderr is inherited
+rather than captured, so the message ordering is not controllable.
+
+### 9. Truncated playlist ids from the tab listing
+
+Independently of gap 1, some channels return unusable 13-character playlist ids
+from the flat playlists tab. Verified with `@KylesStreamDump`, which returns
+`PLXfqJgR76_aM` where mainstream channels return well-formed 34-character ids.
+YouTube rejects these with the same "No suitable extractor" error, so the
+symptom is indistinguishable from gap 1.
+
+The backend should prefer the entry's `url`/`webpage_url` over `id`, validate
+the id shape, and skip with a warning rather than aborting the run.
+
+### 10. Fabricated and lossy field mapping
+
+| Field | Problem |
+| --- | --- |
+| `playlists.published_at` | Set to `now()`; the real date is never stored |
+| `playlists.privacy_status` | Always the literal `"public"` |
+| `playlists.item_count` | Count of returned entries, capped by `--playlist-end`, so it is not the true length |
+| `videos.published_at` | Uses `timestamp`; the `upload_date` field is parsed and then ignored |
+| `videos.default_language` | Always `NULL` despite being extracted upstream |
+| `videos.live_broadcast_content` | Derived from `is_live` only, so `was_live` is ignored |
+| `thumbnail_url` (all tables) | First thumbnail in the array, not the largest |
+| `videos.duration` | Stores the display string, not a machine-readable value |
+| `videos.transcript_status` | Hardcoded `'pending'` forever |
+
+Distinguishing *unknown* from *absent* from *fabricated* needs a decision
+before any of these become load-bearing.
+
+### 11. Nested playlist harvest overwrites a hardcoded file
+
+`app.rs` writes every playlist's video records to `playlists_tmp.json` in the
+current directory. It is overwritten per playlist, is invisible to the user, and
+collides if two harvests run in the same directory.
+
+## Throughput and architecture
+
+### 12. Extraction is strictly sequential and slow
+
+Each video is a separate yt-dlp subprocess, awaited one at a time, with
+`--socket-timeout 30`. Measured 11-14 seconds per video. A 500-video channel is
+a multi-hour serial run, which makes gap 3 painful to work around today.
+
+Bounded concurrency is the obvious fix, but it needs to arrive together with
+retry/backoff, rate limiting, and visible backpressure — otherwise it just
+converts slowness into rate-limit bans. The architecture doc already frames this
+as an open decision; it should be made explicitly.
+
+### 13. Fragile extractor arguments
+
+```
+--extractor-args "youtube:skip=dash,hls,translated_subs;player_client=android_vr;player_skip=configs,js"
+```
+
+Pinning `player_client=android_vr` and skipping configs and JS is a workaround
+for YouTube's bot checks. It is also the most likely thing to break on a
+YouTube-side change, and when it does, it fails across every URL with an opaque
+extractor error. A failing extractor should produce a clear diagnostic naming
+the yt-dlp version, since that is the usual root cause.
+
+### 14. No `--ignore-config` escape hatch
+
+Every invocation passes `--ignore-config`, so a user's `yt-dlp.conf` is never
+read — no proxy, no cookies, no rate limit, no custom arguments. Predictable for
+public data, but it means private, age-gated, or geo-restricted content is
+unreachable without a code change, and there is no configuration surface to
+request it.
+
+## Test and schema hygiene
+
+### 15. No tests at all
+
+Zero `#[test]` functions. `cargo test` only verifies that the targets compile.
+The untested areas are exactly where the bugs are:
+
+- yt-dlp argument construction — would have caught gap 1 immediately
+- URL/tab normalization in `normalize_channel_url`
+- yt-dlp JSON parsing, via recorded fixtures
+- `inspect_subtitles` filtering
+- PostgreSQL upserts and the FK fallback in gap 6
+- CLI parsing and defaults
+
+A recorded-fixture test of the yt-dlp command lines is the highest-value test
+in the project, and it is cheap.
+
+### 16. No migrations or schema versioning
+
+`docs/initial_schema.sql` is the only schema artifact, now executable and
+idempotent. There is no version tracking, so there is no way to tell whether a
+database is current, and no way to evolve the schema for an existing install.
+`docs/todo.md` item: a `doctor`/`health` command that reports the schema shape
+would paper over this until real migrations exist.
+
+### 17. Build warnings and dead code
+
+- `cls = "0.1.0"` in `Cargo.toml` is not a usable dependency and is ignored by
+  cargo. Remove it.
+- `src/models/cli.rs` defines a `Mode` enum that is never used — it predates the
+  `argh`-based `src/cli.rs`.
+- `Event::SaveToDatabase` in `src/models/events.rs` is never constructed.
+- Unused `PlaylistDetail` import, unused loop index, unused `video_start`
+  timer, unused `AppConfig` accessors.
+
+## Suggested order
+
+Ordered by ratio of goal-progress to effort, not by severity alone.
+
+1. **Fix `--ies` in `extract_playlist_metadata`.** One line. Unblocks playlists
+   and `channel --collect-playlists`.
+2. **Add a `search` subcommand.** Closes gap 2. Queries are already written up
+   in [commands.md](commands.md#full-text-search).
+3. **Populate real channel rows.** One `/about` fetch per channel run, upserted
+   over the stub. Closes gap 4 and supplies `handle` and `uploads_playlist_id`.
+4. **Record uploads playlist membership.** Fixes the discard in
+   `VideoRecord -> ActiveModel` and writes `playlist_videos` for channel runs.
+   Closes gap 5.
+5. **Add `--all` and a multi-tab mode, and record truncation.** Closes gap 3.
+   A run that stops early must say so.
+6. **Make failures observable.** Non-zero exit on requested failures, a
+   per-run summary, yt-dlp stderr captured and surfaced. Closes gaps 7 and 8,
+   and makes every future bug visible instead of silent.
+7. **Add the fixture tests for yt-dlp argument construction and JSON parsing.**
+   Closes gap 15 and prevents a repeat of gap 1.
+8. **Add real migrations plus a `doctor` command.** Closes gap 16.
+9. **Decide the concurrency policy** and implement it with backoff and rate
+   limiting. Closes gap 12.
+10. **Clean up the build warnings.** Closes gap 17. Trivial, do it early so the
+    remaining signal is clean.
+
+## Explicitly not planned yet
+
+- YouTube Data API v3 backend. The `--backend v3` seam exists and the design
+  discussion is in [architecture.md](architecture.md#youtube-data-api-v3-as-an-alternative-backend).
+  It is quota-limited, needs an API key, and will not cover every field yt-dlp
+  finds, so it complements yt-dlp rather than replacing it.
+- Transcript ingestion. The tables exist and `transcript_status` is wired, but
+  nothing writes transcripts. Subtitle *availability* is recorded; subtitle
+  *content* is not fetched, so transcript text is not searchable.

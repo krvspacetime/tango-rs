@@ -1,46 +1,103 @@
 # tango-rs
 
-`tango-rs` is an early-stage Rust command-line tool for harvesting public YouTube metadata. It uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) to inspect a video, playlist, or channel; produces a JSON snapshot; and persists normalized records to PostgreSQL.
+`tango-rs` is an early-stage Rust CLI for harvesting public YouTube **metadata**
+into PostgreSQL. It shells out to [yt-dlp](https://github.com/yt-dlp/yt-dlp),
+normalizes what comes back into a relational model, and keeps PostgreSQL
+full-text-search vectors in sync automatically.
 
-It is intended as a metadata-ingestion foundation, not a video downloader. The current collector records video details (including available caption languages), playlists, channels, and playlist/video membership. It does not download media or caption files.
+It is a metadata-ingestion tool, not a downloader. It records video details,
+caption-language availability, playlists, channels, and playlist membership. It
+does not download media or caption files.
 
-> **Project status:** experimental. The yt-dlp path is the only working backend; `--backend v3` is accepted by the CLI but intentionally stops with a “not implemented” error. Database migrations and automated tests have not yet been added.
+> ### Project status: not yet end to end
+>
+> The goal is to harvest a single channel's full public data with FTS. That
+> works in part today:
+>
+> - **Works:** `video`, and `channel` on the `videos` / `shorts` / `live` tabs.
+>   These run end to end — yt-dlp → JSON → PostgreSQL upsert.
+> - **Broken:** `playlist` and `channel --collect-playlists` both fail for every
+>   input, due to a one-line bug in how yt-dlp is invoked.
+> - **Missing:** there is no search command, no way to harvest *all* of a
+>   channel in one run, and channel-level metadata (subscriber count, handle,
+>   video count) is not collected at all.
+>
+> Full findings, with reproduction steps and a suggested order of work, are in
+> **[docs/todo.md](docs/todo.md)**.
 
-For the technical design, current limitations, and roadmap, see [docs/architecture.md](docs/architecture.md).
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| **[docs/setup.md](docs/setup.md)** | Full setup: Rust, PostgreSQL, schema, yt-dlp, `.env`, verification, troubleshooting |
+| **[docs/commands.md](docs/commands.md)** | Every command and flag, what it persists, FTS queries, recipes |
+| **[docs/architecture.md](docs/architecture.md)** | Design, layer boundaries, and the Data API v3 discussion |
+| **[docs/todo.md](docs/todo.md)** | Gap analysis, known bugs, roadmap |
+| **[docs/initial_schema.sql](docs/initial_schema.sql)** | Executable bootstrap schema |
 
 ## Requirements
 
-- Rust toolchain with Cargo (the crate uses Rust edition 2024)
-- PostgreSQL running locally or reachable over the network
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) for your platform
+- **Rust** edition 2024 (1.85+) with Cargo
+- **PostgreSQL** — any current release; only standard SQL plus `tsvector`/`GIN`
+- **yt-dlp** — must be reasonably current; YouTube changes often
+- **`psql`** — for setup and querying only, not by the app itself
 
-The application reads configuration from environment variables and also loads a `.env` file from the working directory when present. Do not commit that file.
+No YouTube API key is needed. This tool uses yt-dlp, not the Data API.
 
 ## Quick start
 
-### 1. Install and configure PostgreSQL
+### 1. PostgreSQL
 
-Install PostgreSQL using your operating system’s package manager or the official installer. Create a role and database, then grant that role access. Replace the example names and password before using these commands.
-
-```powershell
-# From a PowerShell session where PostgreSQL's bin directory is on PATH.
-psql -U postgres -d postgres
-```
+Create a role and database:
 
 ```sql
 CREATE ROLE tango WITH LOGIN PASSWORD 'replace-this-password';
 CREATE DATABASE tango OWNER tango;
-\q
 ```
 
-Create a `.env` file in the repository root with either a complete connection URL:
+### 2. Schema
+
+The schema is executable and idempotent. Apply it with
+`ON_ERROR_STOP=1` so failures are not silently ignored:
+
+```powershell
+psql "postgresql://tango:replace-this-password@localhost:5432/tango" `
+  -v ON_ERROR_STOP=1 -f docs/initial_schema.sql
+```
+
+This creates six tables plus the indexes that make FTS usable. It creates
+`channels`, `videos`, `playlists`, `playlist_videos`, and the two reserved
+transcript tables.
+
+To rebuild from scratch, drop and recreate the database first — re-applying the
+file will not migrate an existing one.
+
+### 3. yt-dlp
+
+Place the executable in the repository root, which is the default lookup path:
+
+```powershell
+Invoke-WebRequest https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -OutFile .\yt-dlp.exe
+.\yt-dlp.exe --version
+```
+
+Keep it updated — a stale yt-dlp is the most common cause of sudden total
+failure:
+
+```powershell
+.\yt-dlp.exe --update
+```
+
+### 4. Configuration
+
+Create `.env` in the repository root. It is gitignored; never commit it.
 
 ```dotenv
 DB_URL=postgresql://tango:replace-this-password@localhost:5432/tango
 YTDLP_PATH=yt-dlp.exe
 ```
 
-or the individual database settings:
+Or the individual settings:
 
 ```dotenv
 DB_USERNAME=tango
@@ -51,151 +108,183 @@ DB_PORT=5432
 YTDLP_PATH=yt-dlp.exe
 ```
 
-`DB_URL` takes precedence when it is set. `DB_HOST` defaults to `localhost`; `DB_PORT` is optional. `YTDLP_PATH` may be an absolute path or a path relative to the directory from which `tango-rs` runs. If it is not supplied, the program looks for `yt-dlp.exe` in that directory.
+| Variable | Required | Default |
+| --- | --- | --- |
+| `DB_URL` | unless `DB_USERNAME` is set | — |
+| `DB_USERNAME` | yes, unless `DB_URL` is set | — |
+| `DB_PASSWORD` | no | — |
+| `DB_NAME` | yes, unless `DB_URL` is set | — |
+| `DB_HOST` | no | `localhost` |
+| `DB_PORT` | no | libpq default |
+| `YTDLP_PATH` | no | `yt-dlp.exe` in the current directory |
 
-### 2. Prepare the database schema
+`DB_URL` takes precedence. `YTDLP_PATH` may be absolute, or relative to the
+**current working directory** — tango-rs does not search `PATH`, so a global
+yt-dlp install must be referenced explicitly.
 
-The expected tables and relationships are documented in [docs/initial_schema.sql](docs/initial_schema.sql). That file is explicitly marked as **context only** and the project does not yet contain a migration runner or an officially supported bootstrap script. Before running a harvest, create a PostgreSQL schema equivalent to that document (including the foreign keys and generated `fts` columns), and review it before applying it to a database.
+Configuration loads *before* CLI parsing, so a valid `.env` is needed even for
+`--help`.
 
-This is an intentional early-stage limitation, not an automatic setup step. Adding versioned, executable SeaORM migrations is the highest-priority database follow-up; see the architecture document.
-
-### 3. Install yt-dlp
-
-On Windows, the simplest arrangement is to place the official `yt-dlp.exe` in the repository root, which is already the default path used by this project:
-
-```powershell
-Invoke-WebRequest https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -OutFile .\yt-dlp.exe
-.\yt-dlp.exe --version
-```
-
-Alternatively, install yt-dlp globally (for example with `winget install yt-dlp.yt-dlp`) and point `YTDLP_PATH` at the installed executable. A global installation alone is not enough unless that environment variable identifies the executable, because tango-rs does not search `PATH`.
-
-yt-dlp changes frequently as YouTube changes. Check and update the copy used by the project regularly:
-
-```powershell
-.\yt-dlp.exe --version
-.\yt-dlp.exe --update
-```
-
-If self-update is unavailable for your installation method, update with that method instead (for example, rerun `winget upgrade yt-dlp.yt-dlp` or replace the downloaded executable with the latest official release). Re-run `--version` afterwards. yt-dlp may also need cookies, a supported JavaScript runtime, or other extractor-specific configuration for some YouTube content; tango-rs invokes it with `--ignore-config`, so put any required behavior in the executable/environment strategy rather than relying on a personal yt-dlp config file.
-
-### 4. Build and run
+### 5. Build and run
 
 ```powershell
 cargo build
 cargo run -- --help
 ```
 
-Configuration is loaded before command dispatch, so a valid `.env` is required even when asking for CLI help. Every successful harvest attempts both JSON output and database persistence.
+### 6. Verify
 
-## CLI guide
-
-All commands follow this shape:
-
-```text
-cargo run -- [--backend ytdlp] <video|playlist|channel> <url> [options]
+```powershell
+cargo run -- video "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --output video.json
 ```
 
-`--backend ytdlp` is the default. It can be written as `yt-dlp`; use it explicitly when a script benefits from being clear. Do not use `--backend v3` yet: it is reserved for the future YouTube Data API v3 implementation.
+```sql
+SELECT id, title, ts_rank(fts, websearch_to_tsquery('never gonna')) AS rank
+FROM videos
+WHERE fts @@ websearch_to_tsquery('never gonna')
+ORDER BY rank DESC;
+```
 
-### Harvest one video
+A non-empty result means the whole stack is wired correctly. A more complete
+verification checklist, including connectivity tests and layered failure
+isolation, is in [docs/setup.md](docs/setup.md#verifying-the-installation).
+
+## Commands
+
+```text
+tango-rs [--backend <backend>] <video|playlist|channel> <url> [options]
+```
+
+`--backend ytdlp` is the default (`yt-dlp` is accepted as a synonym).
+`--backend v3` parses and then exits with a "not implemented" error.
+
+### Harvest a video
 
 ```powershell
 cargo run -- video "https://www.youtube.com/watch?v=VIDEO_ID" --output video.json
 ```
 
-This obtains detailed metadata for one video, identifies manual and native automatic caption languages when yt-dlp exposes them, writes the record to `video.json`, and upserts it into PostgreSQL.
-
-### Harvest a playlist
-
-```powershell
-# Store playlist metadata only.
-cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID"
-
-# Also resolve up to 20 member videos and save their detailed records.
-cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID" `
-  --collect-videos --video-limit 20 --output playlist-videos.json
-```
-
-Playlist metadata is saved to the database in either case. The JSON output is written only when `--collect-videos` produces at least one video record; it contains those video records, not the parent playlist object. Member-video processing is sequential.
+Writes a JSON snapshot and upserts into `videos`. Also derives caption
+availability into `subtitle_availability.manual_langs` and `.auto_langs` — the
+latter filtered to native tracks only, with machine translations excluded.
 
 ### Harvest a channel
 
 ```powershell
-# Fetch details for up to 10 standard uploads.
 cargo run -- channel "https://www.youtube.com/@example" --limit 10 --output channel-videos.json
-
-# Use another channel tab.
 cargo run -- channel "https://www.youtube.com/@example" --tab shorts --limit 10
-
-# Also discover playlists and, optionally, collect member videos from each one.
 cargo run -- channel "https://www.youtube.com/@example" `
-  --limit 10 `
-  --collect-playlists --playlist-limit 3 `
-  --collect-videos --video-limit 10 `
-  --output channel-videos.json
+  --limit 10 --collect-playlists --playlist-limit 3 --collect-videos --video-limit 10
 ```
 
-`--tab` accepts the values passed through to YouTube/yt-dlp, with `videos`, `shorts`, and `live` being the intended values. A bare channel URL is normalized to the selected tab. When playlist collection is enabled, playlist video snapshots currently reuse `playlists_tmp.json`; consider that a temporary implementation detail and avoid running two harvests in the same directory at once.
+| Option | Default | Notes |
+| --- | --- | --- |
+| `--limit` | `5` | Hard cap; forwarded to yt-dlp as `--playlist-end` |
+| `--tab` | `videos` | `videos`, `shorts`, `live` |
+| `--collect-playlists` | off | Also broken — see status above |
+| `--playlist-limit` | `5` | |
+| `--collect-videos` | off | Videos per discovered playlist |
+| `--video-limit` | `5` | |
+| `--output` | `output.json` | Channel-tab video records only |
 
-## Checking and accessing local PostgreSQL
-
-First, check that the server is reachable. The commands below use the same host, port, database, and role as the example `.env` file.
+### Harvest a playlist
 
 ```powershell
-# Fast connectivity check; prompts for the password when necessary.
-psql "postgresql://tango@localhost:5432/tango" -c "SELECT current_database(), current_user, now();"
-
-# On Windows, list likely PostgreSQL services. Start the actual service name if it is stopped.
-Get-Service *postgres* | Format-Table Status, Name, DisplayName
+cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID" `
+  --collect-videos --video-limit 20
 ```
 
-Open an interactive SQL session:
+Currently broken for every input.
 
-```powershell
-psql "postgresql://tango@localhost:5432/tango"
-```
+### Search
 
-Useful `psql` commands and queries:
+There is no search command. FTS is a PostgreSQL feature that tango-rs
+maintains but does not yet query, so searches are written as SQL. Ready-to-run
+queries — ranked, weighted, highlighted, and channel-scoped — are collected in
+[docs/commands.md](docs/commands.md#full-text-search).
+
+The core pattern:
 
 ```sql
-\conninfo                 -- current connection
-\dt                       -- tables in the current schema
-\d videos                 -- describe the videos table
-
-SELECT id, title, published_at, view_count
+SELECT id, title,
+       ts_rank(fts, websearch_to_tsquery('english', 'your query')) AS rank
 FROM videos
-ORDER BY updated_at DESC
-LIMIT 10;
-
-SELECT p.title AS playlist, pv.position, v.title AS video
-FROM playlist_videos AS pv
-JOIN playlists AS p ON p.id = pv.playlist_id
-JOIN videos AS v ON v.id = pv.video_id
-ORDER BY p.title, pv.position
-LIMIT 25;
+WHERE fts @@ websearch_to_tsquery('english', 'your query')
+ORDER BY rank DESC
+LIMIT 20;
 ```
-
-If the connectivity command fails, check that PostgreSQL is running, that the port matches `DB_PORT`, and that the role/database exist. If tango-rs fails with a missing-table or foreign-key error, the database is reachable but its schema does not yet match the expected schema.
 
 ## How it works
 
-For a command, tango-rs:
+```text
+CLI (argh) -> Event -> App dispatcher -> YoutubeBackend -> yt-dlp subprocess
+                                                        -> Rust models
+                                                        -> JSON snapshot
+                                                        -> bounded queue -> PostgreSQL
+```
 
-1. Loads database and yt-dlp configuration.
-2. Converts CLI arguments into a harvest event.
-3. Invokes yt-dlp with JSON output, no downloads, a 30-second socket timeout, and an isolated (`--ignore-config`) yt-dlp configuration.
-4. Deserializes the returned YouTube metadata into Rust models and derives caption-language availability.
-5. Writes the harvested video records to the requested JSON file.
-6. Sends database actions through an in-process bounded queue. One background worker upserts channels, videos, playlists, and playlist/video links, then the application drains that queue before exit.
+1. Configuration loads from the environment and `.env`.
+2. CLI arguments become a runtime `Event`.
+3. yt-dlp runs as a subprocess with JSON output, no downloads, a 30-second
+   socket timeout, and `--ignore-config`.
+4. The JSON is deserialized into source-shaped models, and caption availability
+   is derived.
+5. Harvested video records are written to the requested JSON path.
+6. Database actions go through an in-process bounded queue (capacity 200) to a
+   single background writer, which is drained before the process exits.
 
-The database is the normalized long-lived store; JSON output is a per-run snapshot. A database write failure is currently reported to standard error by the worker but does not make the command fail after extraction has succeeded.
+The database is the normalized long-lived store; JSON output is a per-run
+snapshot.
+
+### Data model
+
+```text
+channels 1---* videos
+channels 1---* playlists
+playlists *---* videos   via playlist_videos (with position)
+videos  1---1 video_transcript_documents   (reserved, unused)
+videos  1---* video_transcripts            (reserved, unused)
+```
+
+`videos.fts` and `playlists.fts` are `GENERATED ALWAYS AS ... STORED`
+tsvectors over `title` (weight A) and `description` (weight B), so PostgreSQL
+keeps them current on every write and tango-rs never updates them directly.
+GIN indexes on both columns are created by the schema.
+
+Two caveats on data fidelity, both current behaviour rather than misconfiguration:
+
+- `channels` rows are **stubs** — only `id`, `title`, `thumbnail_url`, and
+  timestamps. Every statistic column is `NULL`.
+- Uploads playlist membership is not recorded, so `playlist_videos` is empty
+  after a channel-only run.
 
 ## Development
 
 ```powershell
-cargo check
-cargo test
+cargo check      # fast loop
+cargo build      # full build
+cargo test       # currently compiles test targets only; there are no tests
 ```
 
-There are no meaningful automated tests yet, so `cargo test` mainly verifies that the test targets compile. Refer to [docs/architecture.md](docs/architecture.md) before extending the collectors or persistence layer.
+There are no automated tests yet. The areas most worth covering first are
+yt-dlp argument construction, URL/tab normalization, and JSON parsing against
+recorded fixtures.
+
+## Known limitations
+
+Beyond the status note at the top:
+
+- **Exit codes are unreliable.** The process nearly always exits `0`, even when
+  extraction or persistence failed. Do not script against it yet; grep stderr
+  for `[error]`, `[warn]`, and `failed` instead.
+- **Extraction is sequential.** Each video is a separate subprocess at roughly
+  10-15 seconds. Large channels take hours.
+- **No unbounded mode.** `--limit` is always applied, and a truncated run is not
+  reported as truncated.
+- **One tab per run.** There is no multi-tab mode; `posts`, `community`, and
+  `about` are not implemented.
+- **No migrations.** The schema is a single SQL file with no version tracking.
+- **`--ignore-config` is always passed,** so a personal `yt-dlp.conf` is never
+  read. Private or age-gated content is not reachable without a code change.
+
+`docs/todo.md` covers all of these with detail and a suggested order of work.
