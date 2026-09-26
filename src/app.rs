@@ -165,7 +165,9 @@ impl<B: YoutubeBackend> App<B> {
                     entries.len()
                 );
 
-                for entry in entries {
+                // --flat-playlist does not emit per-entry `playlist_index`, so
+                // ordering comes from the listing order itself.
+                for (position, entry) in entries.into_iter().enumerate() {
                     let video_url = format!("https://www.youtube.com/watch?v={}", entry.id);
                     eprintln!("[playlist] pulling video: {}", entry.title);
 
@@ -175,7 +177,7 @@ impl<B: YoutubeBackend> App<B> {
                             let record = VideoRecord {
                                 playlist_id: Some(playlist.id.clone()),
                                 playlist_title: Some(playlist.title.clone()),
-                                playlist_index: entry.position.map(|p| p as u64),
+                                playlist_index: Some(position as u64),
                                 detail,
                                 subtitle_availability,
                             };
@@ -189,7 +191,7 @@ impl<B: YoutubeBackend> App<B> {
                                 .send(DbAction::SavePlaylistVideoRelation {
                                     playlist_id: playlist.id.clone(),
                                     video_id: entry.id,
-                                    position: entry.position.unwrap_or(0),
+                                    position: position as i32,
                                 })
                                 .await;
                         }

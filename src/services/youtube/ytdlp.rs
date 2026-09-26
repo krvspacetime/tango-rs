@@ -132,7 +132,7 @@ impl YoutubeBackend for YtdlpBackend {
         let mut child = Command::new(&self.yt_dlp_path)
             .args([
                 "--ies",
-                "youtube",
+                "youtube:tab,youtube",
                 "--flat-playlist",
                 "--dump-single-json", // Returns the parent playlist details alongside child index references in one go [3.1.2]
                 "--no-warnings",
