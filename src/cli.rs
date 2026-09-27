@@ -46,9 +46,11 @@ pub struct VideoCommand {
     #[argh(positional)]
     pub url: String,
 
-    #[argh(option, default = "String::from(\"output.json\")")]
-    /// path to save the output JSON (default: output.json).
-    pub output: String,
+    #[argh(option)]
+    /// write a JSON snapshot of the harvested records to this path. a bare
+    /// filename is placed in ./out. omitted by default - the database is the
+    /// store and a per-run snapshot is not needed for it to be useful.
+    pub output: Option<String>,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -66,9 +68,10 @@ pub struct PlaylistCommand {
     /// limit on how many videos to collect inside this playlist (default: 5).
     pub video_limit: u64,
 
-    #[argh(option, default = "String::from(\"output.json\")")]
-    /// path to save the output JSON (default: output.json).
-    pub output: String,
+    #[argh(option)]
+    /// write a JSON snapshot of the harvested video records to this path. a
+    /// bare filename is placed in ./out. omitted by default.
+    pub output: Option<String>,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -102,9 +105,11 @@ pub struct ChannelCommand {
     /// limit on how many videos to collect per playlist (default: 5).
     pub video_limit: u64,
 
-    #[argh(option, default = "String::from(\"output.json\")")]
-    /// path to save the output JSON (default: output.json).
-    pub output: String,
+    #[argh(option)]
+    /// write a JSON snapshot of the channel-tab video records to this path. a
+    /// bare filename is placed in ./out. videos harvested from discovered
+    /// playlists are not included. omitted by default.
+    pub output: Option<String>,
 }
 
 impl From<Subcommand> for Event {
@@ -133,4 +138,3 @@ impl From<Subcommand> for Event {
         }
     }
 }
-

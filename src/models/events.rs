@@ -3,13 +3,13 @@ use crate::models::youtube::{PlaylistDetail, VideoRecord};
 pub enum Event {
     HarvestVideo {
         url: String,
-        output: String,
+        output: Option<String>,
     },
     HarvestPlaylist {
         url: String,
         collect_videos: bool,
         video_limit: u64,
-        output: String,
+        output: Option<String>,
     },
     HarvestChannel {
         url: String,
@@ -19,7 +19,7 @@ pub enum Event {
         playlist_limit: u64,
         collect_videos: bool,
         video_limit: u64,
-        output: String,
+        output: Option<String>,
     },
     SaveToDatabase {
         records: Vec<VideoRecord>,

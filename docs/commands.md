@@ -57,8 +57,8 @@ tango-rs video <url> [--output <path>]
 
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `<url>` | positional | — | A watch URL, short URL, or bare 11-character video id is not accepted bare — pass a URL. |
-| `--output` | path | `output.json` | Overwritten without warning. |
+| `<url>` | positional | — | A watch URL or short URL. |
+| `--output` | path | none | Opt-in JSON snapshot. A bare filename lands in `./out/`. |
 
 ```powershell
 cargo run -- video "https://www.youtube.com/watch?v=VIDEO_ID" --output video.json
@@ -66,8 +66,10 @@ cargo run -- video "https://www.youtube.com/watch?v=VIDEO_ID" --output video.jso
 
 This is the best-tested path in the project. It calls yt-dlp with
 `--no-playlist`, deserializes the record, derives caption-language availability,
-writes the JSON snapshot, and upserts into `videos` (creating a `channels` stub
-first if needed).
+and upserts into `videos` (creating a `channels` stub first if needed).
+
+`--output` is **optional**. Without it the run writes nothing to disk and keeps
+nothing in memory — records go straight to the database as they are extracted.
 
 ```jsonc
 [
@@ -109,35 +111,21 @@ tango-rs playlist <url> [--collect-videos] [--video-limit <n>] [--output <path>]
 | `<url>` | positional | — | A `playlist?list=` URL. |
 | `--collect-videos` | switch | off | Without it, only the playlist row is written. |
 | `--video-limit` | integer | `5` | Truncates member videos. |
-| `--output` | path | `output.json` | Only written if at least one video record was harvested. |
+| `--output` | path | none | Opt-in. Contains member video records, not the playlist. |
 
 ```powershell
-# Playlist metadata only. No JSON file is written in this mode.
+# Playlist metadata only. Nothing is written to disk.
 cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID"
 
-# Playlist metadata plus up to 20 member videos.
+# Playlist metadata plus up to 20 member videos, with a JSON snapshot.
 cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID" `
   --collect-videos --video-limit 20 --output playlist-videos.json
 ```
 
-### This command is currently broken
-
-Every invocation fails. The backend restricts yt-dlp to the `youtube` extractor
-via `--ies youtube`, which excludes `youtube:tab` — the extractor that serves
-playlist URLs.
-
-```text
-ERROR: No suitable extractor found for URL https://www.youtube.com/playlist?list=...
-Error: invalid type: null, expected struct PlaylistDetail at line 1 column 4
-```
-
-The fix is a one-line change in `src/services/youtube/ytdlp.rs`. Until then,
-treat this subcommand as unavailable. See [setup.md](setup.md#--ies-means---use-extractors-not---ignore-errors).
-
 ### Output semantics to expect
 
-- Without `--collect-videos`, **no JSON file is written at all**, even though the
-  playlist row is persisted.
+- Without `--collect-videos`, no video records exist, so `--output` writes
+  nothing even if given.
 - With `--collect-videos`, the file contains the **member video records**, not
   the parent playlist object. The playlist itself is only in the database.
 
@@ -172,7 +160,7 @@ tango-rs channel <url> [--limit <n>] [--tab <tab>]
 | `--playlist-limit` | integer | `5` | Caps playlists discovered. |
 | `--collect-videos` | switch | off | Collects videos from each discovered playlist. |
 | `--video-limit` | integer | `5` | Caps videos per playlist. |
-| `--output` | path | `output.json` | Contains channel-tab video records only. |
+| `--output` | path | none | Opt-in. Channel-tab video records only. |
 
 ```powershell
 # Basic: up to 10 entries from the uploads tab.
@@ -240,9 +228,14 @@ SELECT count(*) FROM playlist_videos;  -- 0
 
 ### Output semantics
 
-`--output` receives **only** the channel-tab video records. Videos harvested
-from discovered playlists are written to the database but not to your chosen
-output path.
+`--output` is opt-in and receives **only** the channel-tab video records. Videos
+harvested from discovered playlists are written to the database but not
+snapshotted; they previously all shared a single hardcoded `playlists_tmp.json`
+that each playlist overwrote.
+
+A bare filename is placed in the dedicated `out/` directory, which is created on
+demand. A path that already contains a separator, or an absolute path, is used
+exactly as given.
 
 ## Full-text search
 
@@ -347,15 +340,16 @@ writes.
 
 | Path | Written when | Contents |
 | --- | --- | --- |
-| `--output` value | A command produced at least one video record | `VideoRecord[]` |
-| `playlists_tmp.json` | `channel --collect-playlists` | Per-playlist video records |
+| `--output` value | You passed `--output` and the run produced at least one video record | `VideoRecord[]` |
 
-`playlists_tmp.json` is a hardcoded temporary path in `src/app.rs`. It is
-**overwritten by every playlist in a run**, and it is written into whatever the
-current working directory is. Do not run two harvests concurrently from the same
-directory, and delete the file after a run.
+A bare `--output` filename resolves to `out/<filename>`, and `out/` is created
+on demand. Absolute paths and paths containing a separator are used as given.
+`out/` is gitignored.
 
 Output files are overwritten without warning.
+
+There is no longer a `playlists_tmp.json`. Videos harvested from a channel's
+discovered playlists are persisted but not snapshotted.
 
 ## Exit codes and error reporting
 
@@ -363,46 +357,63 @@ This is the weakest part of the tool right now, and it matters for scripting.
 
 - **The process almost always exits 0**, even when extraction or persistence
   failed. Failures are printed to stderr and swallowed.
-- Per-video failures inside a loop (`[phase2][warn]`, `[playlist][warn]`) are
+- Per-video failures inside a loop (`[channel][warn]`, `[playlist][warn]`) are
   logged and skipped; the run continues and reports success.
 - Queued database write failures are logged by the background worker as
   `[db-queue][error] failed to process write: …` and never reach the caller.
-- A failing `playlist` or `extract_playlist_metadata` uses `?`, so it aborts the
-  whole command with a non-zero exit — including aborting an entire
-  `channel --collect-playlists` run.
-- There is no per-run summary: no counts of harvested, skipped, or failed items.
+- A failing `playlist` or `extract_playlist_metadata` still aborts the whole
+  command with a non-zero exit. Within a `channel --collect-playlists` run,
+  however, a bad playlist is now logged as
+  `[channel-playlists][warn] skipping playlist …` and the run continues.
 
-**Until this is fixed, do not rely on exit codes in automation.** Grep stderr for
-`[error]`, `[warn]`, and `failed`:
+### Reading a run
+
+Every harvest prints a per-item progress line and a closing summary:
+
+```text
+[1/2] The Insane Real Engineering of the Nazi Enigma Machine (9.9s)
+[2/2] We sent a camera to space to film the solar eclipse (9.6s)
+[summary] channel tab: 2 harvested, 0 failed
+```
+
+Because exit codes are not yet reliable, assert on the summary rather than
+`$?`:
 
 ```powershell
-cargo run -- channel "https://www.youtube.com/@example" --limit 5 2>&1 |
-  Select-String -Pattern "\[error\]|\[warn\]|failed"
+$out = cargo run -q -- channel "https://www.youtube.com/@example" --limit 5 2>&1
+$out | Select-String -Pattern "\[summary\]|\[warn\]|\[error\]"
+if ($out -match "0 failed" -eq $false) { Write-Error "harvest had failures" }
 ```
 
 ## End-to-end recipes
 
-**Smoke test a single video:**
+**Smoke test a single video** (writes nothing to disk):
 
 ```powershell
-cargo run -- video "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --output video.json
+cargo run -- video "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 ```
 
 **Harvest a channel's uploads tab** (works today):
 
 ```powershell
-cargo run -- channel "https://www.youtube.com/@example" --limit 20 --output channel-videos.json
+cargo run -- channel "https://www.youtube.com/@example" --limit 20
 ```
 
 ```sql
 SELECT count(*) FROM videos v JOIN channels c ON c.id = v.channel_id WHERE c.title = '…';
 ```
 
+**Keep a JSON snapshot** (lands in `out/`, gitignored):
+
+```powershell
+cargo run -- channel "https://www.youtube.com/@example" --limit 20 --output channel-videos.json
+```
+
 **Cover every harvestable tab** — one run each, since there is no multi-tab mode:
 
 ```powershell
 foreach ($tab in @("videos", "shorts", "live")) {
-  cargo run -- channel "https://www.youtube.com/@example" --tab $tab --limit 50 --output "channel-$tab.json"
+  cargo run -- channel "https://www.youtube.com/@example" --tab $tab --limit 50
 }
 ```
 

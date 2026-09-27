@@ -421,14 +421,16 @@ so the user sees `invalid type: null, expected struct PlaylistDetail` instead of
 the actual cause. The child exit status is never checked. Capturing stderr and
 surfacing it would make the next class of failure obvious.
 
-### Playlist ids from the tab listing can be unusable
+### Playlist ids from the tab listing: withdrawn, this was never a bug
 
-Independently of the bug above, some channels return 13-character playlist ids
-from the flat playlists tab, which YouTube then rejects. Verified with
-`@KylesStreamDump`, which returns `PLXfqJgR76_aM` where mainstream channels
-return well-formed 34-character ids. This is upstream extraction behaviour, and
-it needs handling (validate the id, fall back to the entry `url`, skip with a
-warning) rather than being treated as a tango-rs error.
+This section previously claimed that some channels return unusable 13-character
+playlist ids. That was a misdiagnosis: the check was run with the broken
+`--ies youtube` arguments, so the extractor restriction produced "No suitable
+extractor found" and the id was blamed for it.
+
+With the corrected `--ies "youtube:tab,youtube"`, the ids that prompted this
+(`@KylesStreamDump` → `PLXfqJgR76_aM`) extract without difficulty. No
+validation or fallback logic is needed.
 
 ### Nothing in the app can query FTS
 
@@ -436,6 +438,9 @@ The `fts` columns work correctly in PostgreSQL, but tango-rs has no search
 command and no code that references `fts` at all. Today, full-text search
 requires writing the `psql` query by hand. See
 [commands.md](commands.md#full-text-search) for the queries to use.
+
+This is the remaining blocker for an end-to-end "harvest a channel with FTS":
+harvesting and searching are both necessary, and only harvesting is built.
 
 ### There is no "harvest everything" mode
 

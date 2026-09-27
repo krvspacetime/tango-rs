@@ -156,14 +156,22 @@ so the user sees `invalid type: null, expected struct PlaylistDetail` instead of
 the cause. The child's exit status is never checked, and stderr is inherited
 rather than captured, so the message ordering is not controllable.
 
-### 9. Truncated playlist ids from the tab listing
+### 9. ~~Truncated playlist ids from the tab listing~~ — withdrawn
 
-Independently of gap 1, some channels return unusable 13-character playlist ids
-from the flat playlists tab. Verified with `@KylesStreamDump`, which returns
-`PLXfqJgR76_aM` where mainstream channels return well-formed 34-character ids.
-YouTube rejects these with the same "No suitable extractor" error, so the
-symptom is indistinguishable from gap 1.
+**This was a misdiagnosis and is not a real gap.** It was originally reported
+as a separate upstream bug: some channels return 13-character playlist ids from
+the flat playlists tab, and YouTube supposedly rejected them.
 
+That was wrong. The ids are valid and resolve fine. The failure was gap 1 the
+whole time - the check was run with the broken `--ies youtube` arguments, so
+the extractor restriction produced "No suitable extractor found" and the id was
+blamed for it. With the corrected `--ies "youtube:tab,youtube"`, the same
+`@KylesStreamDump` ids (`PLXfqJgR76_aM`) extract without difficulty.
+
+Kept here only so the correction is not silently lost. No code change is needed
+and no validation logic is warranted.
+
+---
 The backend should prefer the entry's `url`/`webpage_url` over `id`, validate
 the id shape, and skip with a warning rather than aborting the run.
 

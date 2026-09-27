@@ -15,9 +15,9 @@ does not download media or caption files.
 > works in part today:
 >
 > - **Works:** `video`, and `channel` on the `videos` / `shorts` / `live` tabs.
->   These run end to end — yt-dlp → JSON → PostgreSQL upsert.
-> - **Broken:** `playlist` and `channel --collect-playlists` both fail for every
->   input, due to a one-line bug in how yt-dlp is invoked.
+>   These run end to end — yt-dlp → PostgreSQL upsert. `playlist` and
+>   `channel --collect-playlists` now work as well; both were broken until the
+>   `--ies` extractor restriction was fixed.
 > - **Missing:** there is no search command, no way to harvest *all* of a
 >   channel in one run, and channel-level metadata (subscriber count, handle,
 >   video count) is not collected at all.
@@ -135,7 +135,7 @@ cargo run -- --help
 ### 6. Verify
 
 ```powershell
-cargo run -- video "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --output video.json
+cargo run -- video "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 ```
 
 ```sql
@@ -161,12 +161,15 @@ tango-rs [--backend <backend>] <video|playlist|channel> <url> [options]
 ### Harvest a video
 
 ```powershell
-cargo run -- video "https://www.youtube.com/watch?v=VIDEO_ID" --output video.json
+cargo run -- video "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
-Writes a JSON snapshot and upserts into `videos`. Also derives caption
+Writes to the database and upserts into `videos`. Also derives caption
 availability into `subtitle_availability.manual_langs` and `.auto_langs` — the
 latter filtered to native tracks only, with machine translations excluded.
+
+`--output` is **opt-in**. Without it nothing is written to disk and nothing is
+buffered in memory.
 
 ### Harvest a channel
 
@@ -181,11 +184,11 @@ cargo run -- channel "https://www.youtube.com/@example" `
 | --- | --- | --- |
 | `--limit` | `5` | Hard cap; forwarded to yt-dlp as `--playlist-end` |
 | `--tab` | `videos` | `videos`, `shorts`, `live` |
-| `--collect-playlists` | off | Also broken — see status above |
+| `--collect-playlists` | off | |
 | `--playlist-limit` | `5` | |
 | `--collect-videos` | off | Videos per discovered playlist |
 | `--video-limit` | `5` | |
-| `--output` | `output.json` | Channel-tab video records only |
+| `--output` | none | Opt-in. A bare filename lands in `out/` |
 
 ### Harvest a playlist
 
@@ -194,7 +197,8 @@ cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID" `
   --collect-videos --video-limit 20
 ```
 
-Currently broken for every input.
+Works. Note that without `--collect-videos` no video records exist, so
+`--output` writes nothing even if you pass it.
 
 ### Search
 
@@ -275,14 +279,16 @@ recorded fixtures.
 Beyond the status note at the top:
 
 - **Exit codes are unreliable.** The process nearly always exits `0`, even when
-  extraction or persistence failed. Do not script against it yet; grep stderr
-  for `[error]`, `[warn]`, and `failed` instead.
+  extraction or persistence failed. Each run prints a `[summary]` line with
+  harvested and failed counts — assert on that rather than on `$?`.
 - **Extraction is sequential.** Each video is a separate subprocess at roughly
-  10-15 seconds. Large channels take hours.
+  10-17s, and each is now bounded by a 120s timeout.
 - **No unbounded mode.** `--limit` is always applied, and a truncated run is not
   reported as truncated.
 - **One tab per run.** There is no multi-tab mode; `posts`, `community`, and
   `about` are not implemented.
+- **No retries and no resume.** A transient failure skips that video for the
+  run, and re-running re-fetches everything.
 - **No migrations.** The schema is a single SQL file with no version tracking.
 - **`--ignore-config` is always passed,** so a personal `yt-dlp.conf` is never
   read. Private or age-gated content is not reachable without a code change.

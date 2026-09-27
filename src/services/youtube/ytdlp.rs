@@ -47,7 +47,7 @@ impl YtdlpBackend {
     /// concurrently, which a caller reading them in sequence could deadlock on
     /// a full pipe buffer.
     async fn run(&self, args: &[String], target: &str) -> anyhow::Result<Vec<String>> {
-        let mut child = Command::new(&self.yt_dlp_path)
+        let child = Command::new(&self.yt_dlp_path)
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
