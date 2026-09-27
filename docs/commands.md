@@ -161,6 +161,8 @@ tango-rs channel <url> [--limit <n>] [--tab <tab>]... [--all-tabs]
 | `--playlist-limit` | integer | `5` | Caps playlists discovered. |
 | `--collect-videos` | switch | off | Collects videos from each discovered playlist. |
 | `--video-limit` | integer | `5` | Caps videos per playlist. |
+| `--skip-existing` | switch | off | Skip videos already in the database. For resuming an interrupted harvest. |
+| `--skip-channel-refresh` | switch | off | Skip the `/about` fetch that fills in channel metadata. |
 | `--output` | path | none | Opt-in. Per-tab files when several tabs are harvested. |
 
 ```powershell
@@ -243,6 +245,83 @@ uploads playlist does not exist in `playlists`. Verify with:
 ```sql
 SELECT count(*) FROM playlist_videos;  -- 0
 ```
+
+### Channel metadata
+
+Each run fetches the channel's `/about` tab, which is the only yt-dlp path that
+yields anything about the channel itself:
+
+```text
+[channel] UCHnyfMqiRRG1u-2MsSQLbXA (@veritasium) - 21300000 subscribers
+```
+
+It fills in `handle`, `title`, `description`, `thumbnails`, and
+`subscriber_count`. `video_count`, lifetime `view_count`, and
+`hidden_subscriber_count` are not exposed by yt-dlp and stay `NULL` until the
+Data API v3 backend supplies them; a yt-dlp run never overwrites them. Pass
+`--skip-channel-refresh` to avoid the extra request.
+
+### Resuming an interrupted harvest
+
+`--skip-existing` loads every stored video id once, then skips those entries as
+the run proceeds. Re-running after a crash therefore costs only the videos that
+were not reached.
+
+```powershell
+cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 500 --skip-existing
+```
+
+Omit it for an incremental refresh, which needs to re-fetch to pick up changed
+view counts:
+
+```powershell
+cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 500
+```
+
+### Knowing when a channel is complete
+
+`last_full_sync_at` is the answer to "do I have everything from this channel?".
+A tab counts as complete when its listing came back shorter than `--limit`,
+meaning yt-dlp ran out of entries rather than being cut off. A tab that hit the
+limit leaves the timestamp `NULL`, so a truncated harvest is never mistaken for a
+complete one.
+
+```text
+[summary] channel sync: complete - last_full_sync_at updated
+[summary] channel sync: incomplete - a tab hit the limit, last_full_sync_at not updated
+```
+
+A tab the channel does not have — most channels have no Shorts tab and are not
+currently live — is reported and skipped, and counts as complete:
+
+```text
+[channel] this channel has no shorts tab, skipping
+```
+
+`latest_published_at` is set to the most recent publish time seen in the run.
+
+### Which tab a video came from
+
+`videos.source_tab` records whether a video was harvested from `videos`,
+`shorts`, or `live`, and is `NULL` for videos harvested from a playlist or a
+direct URL. Without it a Short and a normal upload are indistinguishable once
+stored.
+
+```sql
+SELECT source_tab, count(*) FROM videos GROUP BY 1 ORDER BY 2 DESC;
+```
+
+Uploads playlist membership is recorded only for the `videos` tab. yt-dlp
+reports the *same* `playlist_id` for the shorts and live tabs but restarts
+`playlist_index` at 1 for each, so linking them would place a Short at position
+1 of the uploads playlist and corrupt the real ordering.
+
+### Retries
+
+A failed extraction is retried up to 3 times with a growing delay. Errors that
+will not improve on a retry — a deleted, private, or age-gated video — are
+detected from yt-dlp's own wording and fail immediately rather than spending
+three attempts on a row that is never coming back.
 
 ### Output semantics
 

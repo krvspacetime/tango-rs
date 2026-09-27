@@ -114,6 +114,17 @@ pub struct ChannelCommand {
     /// limit on how many videos to collect per playlist (default: 5).
     pub video_limit: u64,
 
+    #[argh(switch)]
+    /// skip videos already present in the database. use this to resume an
+    /// interrupted harvest; omit it for incremental refreshes, which need to
+    /// re-fetch to pick up changed view counts.
+    pub skip_existing: bool,
+
+    #[argh(switch)]
+    /// skip the channel metadata fetch. it costs one extra request but is what
+    /// fills in the handle, subscriber count, and thumbnails.
+    pub skip_channel_refresh: bool,
+
     #[argh(option)]
     /// write a JSON snapshot of the channel-tab video records to this path. a
     /// bare filename is placed in ./out. videos harvested from discovered
@@ -139,6 +150,8 @@ impl From<Subcommand> for Event {
                 limit: cmd.limit,
                 tab: cmd.tab,
                 all_tabs: cmd.all_tabs,
+                skip_existing: cmd.skip_existing,
+                skip_channel_refresh: cmd.skip_channel_refresh,
                 collect_playlists: cmd.collect_playlists,
                 playlist_limit: cmd.playlist_limit,
                 collect_videos: cmd.collect_videos,

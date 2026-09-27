@@ -197,7 +197,21 @@ cargo run -- channel "https://www.youtube.com/@example" `
 | `--playlist-limit` | `5` | |
 | `--collect-videos` | off | Videos per discovered playlist |
 | `--video-limit` | `5` | |
+| `--skip-existing` | off | Resume mode: skip videos already stored |
+| `--skip-channel-refresh` | off | Skip the `/about` metadata fetch |
 | `--output` | none | Opt-in. Per-tab files when several tabs are harvested. |
+
+Each run also records which tab every video came from, and stamps
+`channels.last_full_sync_at` when every tab was harvested to the end:
+
+```text
+[channel] UCHnyfMqiRRG1u-2MsSQLbXA (@veritasium) - 21300000 subscribers
+[summary] tab videos: 25 harvested, 0 failed, 0 skipped, 25 linked to uploads playlist
+[summary] channel sync: complete - last_full_sync_at updated
+```
+
+An **existing database needs a one-time migration** before these columns exist —
+see [docs/setup.md](docs/setup.md#35-upgrading-an-existing-database).
 
 ### Harvest a playlist
 
@@ -288,18 +302,25 @@ recorded fixtures.
 Beyond the status note at the top:
 
 - **Exit codes are unreliable.** The process nearly always exits `0`, even when
-  extraction or persistence failed. Each run prints a `[summary]` line with
-  harvested and failed counts — assert on that rather than on `$?`.
+  extraction or persistence failed. Each run prints `[summary]` lines with
+  harvested, failed, and skipped counts — assert on those rather than on `$?`.
 - **Extraction is sequential.** Each video is a separate subprocess at roughly
-  10-17s, and each is now bounded by a 120s timeout.
-- **No unbounded mode.** `--limit` is always applied, and a truncated run is not
-  reported as truncated. `--all-tabs` covers every tab, but not every video
-  within a tab.
+  10-17s, bounded by a 120s timeout and retried up to 3 times. That is fine for
+  incremental updates, which re-fetch a known set; a first full harvest of a
+  large channel is expected to use the Data API v3 backend.
+- **No unbounded mode.** `--limit` is always applied. `--all-tabs` covers every
+  tab, but not every video within a tab. `last_full_sync_at` records whether a
+  channel is actually complete.
 - **Four of seven tabs.** `videos`, `shorts`, `live`, and `playlists` are
-  harvestable in one run. `posts`, `community`, and `about` are not implemented.
-- **No retries and no resume.** A transient failure skips that video for the
-  run, and re-running re-fetches everything.
-- **No migrations.** The schema is a single SQL file with no version tracking.
+  harvestable in one run. `posts` and `community` are not implemented — `/about`
+  is used only for channel metadata, not as a data source.
+- **Channel statistics are partial.** yt-dlp supplies the handle, title,
+  description, thumbnails, and subscriber count. `video_count`, lifetime
+  `view_count`, and `hidden_subscriber_count` need the v3 backend.
+- **Uploads membership is videos-tab only.** yt-dlp reports the same playlist id
+  for the shorts and live tabs, so membership is not fabricated for them.
+- **No migration runner.** The schema is a bootstrap file plus hand-applied SQL
+  in `docs/migrations/`, with no version tracking.
 - **`--ignore-config` is always passed,** so a personal `yt-dlp.conf` is never
   read. Private or age-gated content is not reachable without a code change.
 

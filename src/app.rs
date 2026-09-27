@@ -11,6 +11,7 @@ use crate::models::youtube::VideoRecord;
 use crate::services::db::DbService;
 use crate::services::youtube::backend::YoutubeBackend;
 use crate::services::youtube::subtitle::inspect_subtitles;
+use std::collections::HashSet;
 
 /// Every tab a channel run can harvest. `playlists` is the odd one out: it
 /// yields playlists rather than videos.
@@ -22,11 +23,45 @@ struct HarvestChannelArgs<'a> {
     limit: u64,
     tab: &'a [String],
     all_tabs: bool,
+    skip_existing: bool,
+    skip_channel_refresh: bool,
     collect_playlists: bool,
     playlist_limit: u64,
     collect_videos: bool,
     video_limit: u64,
     output: Option<&'a str>,
+}
+
+/// Outcome of one channel tab pass.
+struct TabResult {
+    /// The tab listing came back shorter than the limit, so the tab is fully
+    /// harvested. False means yt-dlp stopped at the limit and more remain.
+    complete: bool,
+    channel_id: Option<String>,
+    latest_published_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+}
+
+/// Error text from yt-dlp meaning the channel simply has no such tab.
+///
+/// Most channels have no Shorts tab and are not currently live, so yt-dlp
+/// exits non-zero for both. Treating that as a fatal error would abandon the
+/// rest of a multi-tab harvest over a tab that was never going to exist.
+const MISSING_TAB_MARKERS: [&str; 3] =
+    ["does not have a", "not currently live", "does not have an"];
+
+fn is_missing_tab(message: &str) -> bool {
+    let lowered = message.to_lowercase();
+    MISSING_TAB_MARKERS.iter().any(|m| lowered.contains(m))
+}
+
+/// Extracts a video's publish time, preferring the exact timestamp over the
+/// day-precision `upload_date` the extractor also reports.
+fn published_at(record: &VideoRecord) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    record
+        .detail
+        .timestamp
+        .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+        .map(|dt| dt.with_timezone(&chrono::FixedOffset::east_opt(0).unwrap()))
 }
 
 /// Works out which tabs a channel run should cover.
@@ -101,6 +136,7 @@ fn tab_scoped_output(output: &str, tab: &str, multi: bool) -> anyhow::Result<Str
 pub struct App<B: YoutubeBackend> {
     backend: B,
     tx: Sender<DbAction>,
+    db: Arc<DbService>,
     db_handle: Option<JoinHandle<()>>,
 }
 
@@ -132,6 +168,27 @@ impl<B: YoutubeBackend> App<B> {
                             .save_playlist_video_relation(playlist_id, video_id, position)
                             .await
                     }
+                    DbAction::SaveChannel(about) => {
+                        db_worker_service.save_channel_metadata(&about).await
+                    }
+                    DbAction::SaveUploadsPlaylist {
+                        playlist_id,
+                        playlist_title,
+                        channel_id,
+                    } => {
+                        db_worker_service
+                            .save_uploads_playlist(&playlist_id, &playlist_title, &channel_id)
+                            .await
+                    }
+                    DbAction::MarkChannelSynced {
+                        channel_id,
+                        latest_published_at,
+                        complete,
+                    } => {
+                        db_worker_service
+                            .mark_channel_synced(&channel_id, latest_published_at, complete)
+                            .await
+                    }
                 };
                 if let Err(e) = res {
                     eprintln!("[db-queue][error] failed to process write: {}", e);
@@ -143,6 +200,7 @@ impl<B: YoutubeBackend> App<B> {
         Ok(Self {
             backend,
             tx,
+            db: db_service,
             db_handle: Some(db_handle),
         })
     }
@@ -166,6 +224,8 @@ impl<B: YoutubeBackend> App<B> {
                 limit,
                 tab,
                 all_tabs,
+                skip_existing,
+                skip_channel_refresh,
                 collect_playlists,
                 playlist_limit,
                 collect_videos,
@@ -177,6 +237,8 @@ impl<B: YoutubeBackend> App<B> {
                     limit,
                     tab: &tab,
                     all_tabs,
+                    skip_existing,
+                    skip_channel_refresh,
                     collect_playlists,
                     playlist_limit,
                     collect_videos,
@@ -201,6 +263,9 @@ impl<B: YoutubeBackend> App<B> {
                     playlist_id: None,
                     playlist_title: None,
                     playlist_index: None,
+                    // A direct URL identifies no single tab, so this stays
+                    // NULL and is not inferred from the duration.
+                    source_tab: None,
                     detail,
                     subtitle_availability,
                 };
@@ -266,6 +331,8 @@ impl<B: YoutubeBackend> App<B> {
                                 playlist_id: Some(playlist.id.clone()),
                                 playlist_title: Some(playlist.title.clone()),
                                 playlist_index: Some(position as u64),
+                                // Playlist membership is not a channel tab.
+                                source_tab: None,
                                 detail,
                                 subtitle_availability,
                             };
@@ -322,7 +389,31 @@ impl<B: YoutubeBackend> App<B> {
             args.limit
         );
 
+        // Loaded once for the whole run. A resumed harvest should not re-spend
+        // 10-17s per video on rows that are already there.
+        let skip: HashSet<String> = if args.skip_existing {
+            let existing = self.db.existing_video_ids().await?;
+            eprintln!(
+                "[resume] {} videos already stored, will skip",
+                existing.len()
+            );
+            existing
+        } else {
+            HashSet::new()
+        };
+
+        // Falls back to the about fetch when a run yields no videos at all,
+        // so an empty or fully-skipped channel can still be marked complete.
+        let mut channel_id: Option<String> = None;
+        if !args.skip_channel_refresh {
+            channel_id = self.refresh_channel_metadata(args.url).await;
+        }
+
         let multi = tabs.len() > 1;
+        // A tab is only complete if the listing came back short of the limit,
+        // meaning yt-dlp ran out of entries rather than being cut off.
+        let mut complete = true;
+        let mut latest_published: Option<chrono::DateTime<chrono::FixedOffset>> = None;
 
         for tab in &tabs {
             if tab == "playlists" {
@@ -332,12 +423,73 @@ impl<B: YoutubeBackend> App<B> {
                     .output
                     .map(|o| tab_scoped_output(o, tab, multi))
                     .transpose()?;
-                self.harvest_channel_tab(args.url, args.limit, tab, tab_output.as_deref())
+                let result = self
+                    .harvest_channel_tab(args.url, args.limit, tab, tab_output.as_deref(), &skip)
                     .await?;
+                if !result.complete {
+                    complete = false;
+                }
+                if channel_id.is_none() {
+                    channel_id = result.channel_id;
+                }
+                if let Some(latest) = result.latest_published_at {
+                    latest_published = match latest_published {
+                        Some(current) if current > latest => Some(current),
+                        _ => Some(latest),
+                    };
+                }
             }
         }
 
+        // The playlists tab bounds playlist coverage, not video coverage, so it
+        // does not affect whether the channel's videos are fully harvested.
+        if let Some(id) = channel_id {
+            let _ = self
+                .tx
+                .send(DbAction::MarkChannelSynced {
+                    channel_id: id,
+                    latest_published_at: latest_published,
+                    complete,
+                })
+                .await;
+            eprintln!(
+                "[summary] channel sync: {}",
+                if complete {
+                    "complete - last_full_sync_at updated"
+                } else {
+                    "incomplete - a tab hit the limit, last_full_sync_at not updated"
+                }
+            );
+        }
+
         Ok(())
+    }
+
+    /// Fetches the channel's own metadata and queues it.
+    ///
+    /// Best effort by design: a channel's videos are still worth harvesting if
+    /// the about tab fails, so this warns rather than aborting the run. Returns
+    /// the channel id when it succeeded, so the caller can still stamp sync
+    /// state on a run that harvested no videos.
+    async fn refresh_channel_metadata(&self, url: &str) -> Option<String> {
+        match self.backend.extract_channel_about(url).await {
+            Ok(about) => {
+                let handle = about.handle.clone().unwrap_or_default();
+                let subscribers = about.channel_follower_count;
+                eprintln!(
+                    "[channel] {} ({handle}) - {} subscribers",
+                    about.channel_id,
+                    subscribers.unwrap_or(0)
+                );
+                let channel_id = about.channel_id.clone();
+                let _ = self.tx.send(DbAction::SaveChannel(Box::new(about))).await;
+                Some(channel_id)
+            }
+            Err(e) => {
+                eprintln!("[channel][warn] could not fetch channel metadata: {e:#}");
+                None
+            }
+        }
     }
 
     /// Harvests one video-bearing channel tab: videos, shorts, or live.
@@ -347,18 +499,52 @@ impl<B: YoutubeBackend> App<B> {
         limit: u64,
         tab: &str,
         output: Option<&str>,
-    ) -> anyhow::Result<()> {
+        skip: &HashSet<String>,
+    ) -> anyhow::Result<TabResult> {
         let mut records = Vec::new();
         // Tracked separately from `records`, which only grows when a snapshot
         // was requested.
         let mut harvested = 0usize;
         let mut failed = 0usize;
+        let mut skipped = 0usize;
+        let mut channel_id: Option<String> = None;
+        let mut latest_published: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+        let mut uploads_linked = 0usize;
 
-        let mut entries = self.backend.extract_channel(url, limit, tab).await?;
+        let mut entries = match self.backend.extract_channel(url, limit, tab).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                let message = format!("{e:#}");
+                if is_missing_tab(&message) {
+                    // An absent tab is an empty tab, not a failure.
+                    eprintln!("[channel] this channel has no {tab} tab, skipping");
+                    return Ok(TabResult {
+                        complete: true,
+                        channel_id: None,
+                        latest_published_at: None,
+                    });
+                }
+                // Anything else is a real listing failure. Keep the other tabs
+                // running, but do not claim the channel is fully harvested.
+                eprintln!("[channel][warn] could not list the {tab} tab: {message}");
+                return Ok(TabResult {
+                    complete: false,
+                    channel_id: None,
+                    latest_published_at: None,
+                });
+            }
+        };
         entries.truncate(limit as usize);
         let total = entries.len();
+        // Fewer entries than the limit means the channel tab is exhausted.
+        let complete = total < limit as usize;
 
         for entry in entries.iter() {
+            if skip.contains(&entry.id) {
+                skipped += 1;
+                continue;
+            }
+
             let watch_url = match entry.webpage_url.as_deref().or(entry.url.as_deref()) {
                 Some(u) => u.to_string(),
                 None => continue,
@@ -372,12 +558,24 @@ impl<B: YoutubeBackend> App<B> {
                         playlist_id: entry.playlist_id.clone(),
                         playlist_title: entry.playlist_title.clone(),
                         playlist_index: entry.playlist_index,
+                        source_tab: Some(tab.to_string()),
                         detail,
                         subtitle_availability,
                     };
+
+                    if channel_id.is_none() {
+                        channel_id = record.detail.channel_id.clone();
+                    }
+                    if let Some(published) = published_at(&record) {
+                        latest_published = match latest_published {
+                            Some(current) if current > published => Some(current),
+                            _ => Some(published),
+                        };
+                    }
+
                     eprintln!(
                         "[{}/{}] {} ({:.1?})",
-                        harvested + 1,
+                        harvested + skipped + 1,
                         total,
                         record.detail.title,
                         video_start.elapsed()
@@ -387,7 +585,47 @@ impl<B: YoutubeBackend> App<B> {
                     if output.is_some() {
                         records.push(record.clone());
                     }
-                    let _ = self.tx.send(DbAction::SaveVideo(record)).await;
+
+                    // The video row must exist before the membership row that
+                    // references it, and the queue is consumed in order.
+                    let _ = self.tx.send(DbAction::SaveVideo(record.clone())).await;
+
+                    // The flat listing already knows which uploads playlist
+                    // this video belongs to and at what index, so membership
+                    // costs no extra requests.
+                    //
+                    // Restricted to the uploads tab on purpose. yt-dlp reports
+                    // the *same* playlist_id for the shorts and live tabs, but
+                    // restarts playlist_index at 1 for each: a Short comes back
+                    // as "position 1 of the uploads playlist", which is simply
+                    // wrong and would overwrite real ordering. `source_tab`
+                    // still records where the video came from.
+                    if tab == "videos" {
+                        if let (Some(pl_id), Some(idx), Some(cid)) = (
+                            record.playlist_id.clone(),
+                            record.playlist_index,
+                            channel_id.clone(),
+                        ) {
+                            let pl_title = record.playlist_title.clone().unwrap_or_default();
+                            let _ = self
+                                .tx
+                                .send(DbAction::SaveUploadsPlaylist {
+                                    playlist_id: pl_id.clone(),
+                                    playlist_title: pl_title,
+                                    channel_id: cid,
+                                })
+                                .await;
+                            let _ = self
+                                .tx
+                                .send(DbAction::SavePlaylistVideoRelation {
+                                    playlist_id: pl_id,
+                                    video_id: record.detail.id.clone(),
+                                    position: idx as i32,
+                                })
+                                .await;
+                            uploads_linked += 1;
+                        }
+                    }
                 }
                 Err(e) => {
                     failed += 1;
@@ -396,12 +634,24 @@ impl<B: YoutubeBackend> App<B> {
             }
         }
 
-        eprintln!("[summary] tab {tab}: {harvested} harvested, {failed} failed");
+        eprintln!(
+            "[summary] tab {tab}: {harvested} harvested, {failed} failed, {skipped} skipped, {uploads_linked} linked to uploads playlist{}",
+            if complete {
+                ""
+            } else {
+                " (hit the limit - tab not complete)"
+            }
+        );
 
         if let Some(path) = output {
             self.save_json_file(path, &records)?;
         }
-        Ok(())
+
+        Ok(TabResult {
+            complete,
+            channel_id,
+            latest_published_at: latest_published,
+        })
     }
 
     /// Discovers the channel's playlists and optionally their member videos.

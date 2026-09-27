@@ -1,4 +1,4 @@
-use crate::models::youtube::{ChannelEntry, PlaylistDetail, VideoDetail};
+use crate::models::youtube::{ChannelAbout, ChannelEntry, PlaylistDetail, VideoDetail};
 
 pub trait YoutubeBackend {
     async fn extract_video(&self, url: &str) -> anyhow::Result<VideoDetail>;
@@ -18,4 +18,13 @@ pub trait YoutubeBackend {
         url: &str,
         limit: u64,
     ) -> anyhow::Result<Vec<PlaylistDetail>>;
+
+    /// Fetches channel-level metadata from the channel's `/about` tab.
+    ///
+    /// This is the only yt-dlp path that yields anything about the channel
+    /// itself rather than its videos. It supplies the handle, title,
+    /// description, thumbnails, and subscriber count. `video_count`,
+    /// lifetime `view_count`, and `hidden_subscriber_count` are not exposed
+    /// and are left to the Data API v3 backend.
+    async fn extract_channel_about(&self, url: &str) -> anyhow::Result<ChannelAbout>;
 }

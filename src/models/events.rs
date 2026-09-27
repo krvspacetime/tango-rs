@@ -1,4 +1,4 @@
-use crate::models::youtube::{PlaylistDetail, VideoRecord};
+use crate::models::youtube::{ChannelAbout, PlaylistDetail, VideoRecord};
 
 pub enum Event {
     HarvestVideo {
@@ -17,6 +17,8 @@ pub enum Event {
         /// Requested tabs, empty when the default should apply.
         tab: Vec<String>,
         all_tabs: bool,
+        skip_existing: bool,
+        skip_channel_refresh: bool,
         collect_playlists: bool,
         playlist_limit: u64,
         collect_videos: bool,
@@ -33,5 +35,20 @@ pub enum DbAction {
         playlist_id: String,
         video_id: String,
         position: i32,
+    },
+    /// Real channel metadata, upserted over the FK stub.
+    SaveChannel(Box<ChannelAbout>),
+    /// Registers a channel's uploads playlist so membership can be linked.
+    SaveUploadsPlaylist {
+        playlist_id: String,
+        playlist_title: String,
+        channel_id: String,
+    },
+    /// Stamps sync state. `complete` is false when a run was cut short, so
+    /// `last_full_sync_at` is not advanced.
+    MarkChannelSynced {
+        channel_id: String,
+        latest_published_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+        complete: bool,
     },
 }

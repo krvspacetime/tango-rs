@@ -94,8 +94,36 @@ pub struct VideoRecord {
     pub playlist_id: Option<String>,
     pub playlist_title: Option<String>,
     pub playlist_index: Option<u64>,
+    /// Channel tab this video was harvested from: `videos`, `shorts`, or `live`.
+    /// `None` when harvested from a playlist or a direct URL, where no single
+    /// tab applies. Without this a Short and a normal upload are
+    /// indistinguishable once stored, because the flat listing reports the
+    /// same fields for both.
+    pub source_tab: Option<String>,
     pub detail: VideoDetail,
     pub subtitle_availability: SubtitleAvailability,
+}
+
+/// Channel-level metadata from a `/about` tab harvest.
+///
+/// yt-dlp exposes most of what the `channels` table has room for, but not
+/// everything: `video_count`, lifetime `view_count`, and
+/// `hidden_subscriber_count` come back null and are left for the Data API v3
+/// backend to fill in.
+#[derive(Debug, Deserialize, Clone)]
+#[allow(dead_code)]
+pub struct ChannelAbout {
+    /// The handle, e.g. `@veritasium`. The about payload carries it as the
+    /// entry `id`, not under a `handle` key.
+    #[serde(rename = "id", default)]
+    pub handle: Option<String>,
+    pub channel_id: String,
+    pub channel: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub channel_follower_count: Option<u64>,
+    pub thumbnails: Option<Vec<Thumbnail>>,
+    pub channel_url: Option<String>,
 }
 
 // --- Playlist parsing models mapped to yt-dlp metadata --

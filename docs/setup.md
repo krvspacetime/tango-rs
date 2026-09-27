@@ -167,11 +167,34 @@ psql "postgresql://tango:replace-this-password@localhost:5432/postgres" `
 Close any other sessions connected to the database first, or the `DROP` will
 fail.
 
-### 3.5 About migrations
+### 3.5 Upgrading an existing database
+
+If you created the database before channel metadata and harvest-tab tracking
+were added, apply the incremental migration. Without it, harvest runs fail with
+`column "source_tab" of relation "videos" does not exist`.
+
+```powershell
+psql "postgresql://tango:replace-this-password@localhost:5432/tango" `
+  -v ON_ERROR_STOP=1 `
+  -f docs/migrations/0002_channel_metadata_and_source_tab.sql
+```
+
+It is safe to re-run, and it backfills `source_tab` for existing rows from data
+already stored. The backfill is an inference: a video of 60 seconds or less is
+labelled `shorts`, anything flagged as a live broadcast is labelled `live`, and
+everything else `videos`. A later harvest overwrites it with the real tab.
+
+`last_full_sync_at` is deliberately left `NULL` by the migration. It means "this
+channel is known to be completely harvested", which is not true of any database
+that was harvested with a `--limit`: a truncated run and a complete one are
+indistinguishable after the fact. The next complete run sets it.
+
+### 3.6 About migrations
 
 There is no migration runner and no schema versioning. `docs/initial_schema.sql`
-is the whole story. If you change the schema, you are on your own for migrating
-existing databases — see item 1 in [todo.md](todo.md).
+plus the scripts in `docs/migrations/` are the whole story. If you change the
+schema, you are on your own for migrating existing databases — see item 8 in
+[todo.md](todo.md).
 
 ## 4. yt-dlp
 

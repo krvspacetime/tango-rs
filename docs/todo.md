@@ -11,24 +11,26 @@ end to end.** This document is the honest distance from that goal.
 | Capability | State |
 | --- | --- |
 | Compiles | Yes, zero warnings in `src/` |
-| `video` harvest end to end | **Works** |
+| `video` harvest end to end | **Works**, with retries |
 | `channel` uploads/shorts/live tab | **Works** (bounded by `--limit`) |
 | Multiple tabs in one run | **Works** — repeated `--tab` or `--all-tabs`, limits per tab |
 | `channel --collect-playlists` | **Works** |
 | `playlist` command | **Works** |
-| Channel public metadata (stats, handle) | **Not collected at all** |
-| Uploads playlist membership | **Not recorded** |
+| Channel public metadata | **Partial** — handle, title, description, thumbnails, subscribers. Counts need v3. |
+| Uploads playlist membership | **Works** (videos tab) |
+| Which tab a video came from | **Works** — `videos.source_tab` |
+| Resumable harvests | **Works** — `--skip-existing` |
+| Completeness tracking | **Works** — `channels.last_full_sync_at` |
 | FTS columns in PostgreSQL | **Work** — verified with `ts_rank` |
 | FTS queryable from the app | **No search command exists** |
 | Schema bootstrap from repo | **Works** — executable, idempotent, documented |
-| Migrations | None |
+| Migrations | Hand-applied SQL, no runner |
 | Automated tests | None |
-| Resumable / retrying harvests | **No** |
 
-The project now harvests every supported tab of a channel in one command and
-persists the result. What remains is knowing *when a channel is complete*,
-knowing the channel's own metadata, and being able to search what was
-collected.
+The project now harvests every supported tab of a channel in one command,
+records which tab each video came from, links uploads membership, knows when a
+channel is complete, and can resume an interrupted run. What remains is
+searching what was collected, and the channel statistics only v3 can supply.
 
 ## Verified working
 
@@ -274,29 +276,31 @@ Ordered by ratio of goal-progress to effort, not by severity alone. Items 1-4
 are done; what follows is what remains.
 
 1. ~~Fix `--ies` in `extract_playlist_metadata`.~~ **Done.**
-2. ~~Add a `search` subcommand.~~ **Next.** Closes gap 2. Queries are already
-   written up in [commands.md](commands.md#full-text-search).
-3. ~~Populate real channel rows.~~ One `/about` fetch per channel run,
-   upserted over the stub. Closes gap 4 and supplies `handle` and
-   `uploads_playlist_id`.
-4. ~~Record uploads playlist membership.~~ Fixes the discard in
-   `VideoRecord -> ActiveModel` and writes `playlist_videos` for channel runs.
-   Closes gap 5.
+### 4. ~~Populate real channel rows.~~ **Partly done.** The `/about` tab now fills
+   `handle`, `title`, `description`, `thumbnails`, and `subscriber_count`.
+   `video_count`, lifetime `view_count`, and `hidden_subscriber_count` are not
+   exposed by yt-dlp and need the v3 backend.
 5. ~~Add a multi-tab mode with per-tab limits.~~ **Done.** `--all-tabs` and
-   repeated `--tab`. A run that stops early must still say so.
-6. **Make harvests survivable.** Retries on transient failure, and skip
-   videos already collected so a re-run resumes instead of restarting. At
-   10-17s per video this is what makes a real channel finishable.
-7. **Track completeness.** Populate `channels.last_full_sync_at` so you can
-   answer "have I fully harvested this channel?" — the actual requirement
-   behind "all public data".
-8. **Make failures observable.** Non-zero exit on requested failures. Closes
-   gaps 7 and 8, and makes every future bug visible instead of silent.
-9. **Add the fixture tests for yt-dlp argument construction and JSON parsing.**
-   Closes gap 15 and prevents a repeat of gap 1.
-10. **Add real migrations plus a `doctor` command.** Closes gap 16.
-11. **Decide the concurrency policy** and implement it with backoff and rate
-    limiting. Closes gap 12.
+   repeated `--tab`. A run that stops early says so.
+6. ~~Make harvests survivable.~~ **Done.** Transient failures are retried up to
+   three times, permanent ones fail immediately, and `--skip-existing` resumes an
+   interrupted run.
+7. ~~Track completeness.~~ **Done.** `channels.last_full_sync_at` advances only
+   when every tab listing came back short of `--limit`.
+8. ~~Record uploads playlist membership.~~ **Done** for the videos tab. yt-dlp
+   reports the same playlist id for the shorts and live tabs with indices
+   restarting at 1, so membership is not fabricated for those.
+9. **Add a `search` subcommand.** The last gap in the stated goal. Closes gap 2.
+   Queries are already written up in [commands.md](commands.md#full-text-search).
+10. **Make failures observable.** Non-zero exit on requested failures. Closes
+    gaps 7 and 8, and makes every future bug visible instead of silent.
+11. **Add the fixture tests for yt-dlp argument construction and JSON parsing.**
+    Closes gap 15 and prevents a repeat of gap 1.
+12. **Add a migration runner and a `doctor` command.** Closes gap 16. The schema
+    is currently hand-migrated.
+13. **Decide the concurrency policy** and implement it with backoff and rate
+    limiting. Closes gap 12. Lower priority if v3 handles bulk harvests and
+    yt-dlp stays on the incremental-update path.
 
 ## Explicitly not planned yet
 

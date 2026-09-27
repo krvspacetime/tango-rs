@@ -7,6 +7,7 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: String,
     pub handle: Option<String>,
+    pub description: Option<String>,
     pub uploads_playlist_id: Option<String>,
     pub title: Option<String>,
     pub thumbnail_url: Option<String>,

@@ -6,7 +6,7 @@ use anyhow::Context;
 use tokio::process::Command;
 
 use super::backend::YoutubeBackend;
-use crate::models::youtube::{ChannelEntry, PlaylistDetail, VideoDetail};
+use crate::models::youtube::{ChannelAbout, ChannelEntry, PlaylistDetail, VideoDetail};
 
 /// Extractor arguments shared by every invocation.
 ///
@@ -25,6 +25,33 @@ const EXTRACTOR_ARGS: &str =
 /// also took a runtime worker with it. A harvest that fails one video and
 /// carries on is recoverable; one that hangs with no way to interrupt it is not.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Retries for a failed extraction before the video is skipped.
+///
+/// At 10-17s per video, a single transient blip on a long harvest silently
+/// costs a row that nothing will ever come back for. Deliberately small: most
+/// failures here are not transient, and `is_permanent` stops the retry loop
+/// burning that budget on videos that are simply gone.
+const MAX_ATTEMPTS: u32 = 3;
+const RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
+
+/// Failure text from yt-dlp that will not get better on a retry.
+///
+/// A deleted or private video looks the same as a network problem to the
+/// parent process, so the child's own wording is the only signal available.
+const PERMANENT_MARKERS: [&str; 6] = [
+    "this video is unavailable",
+    "video unavailable",
+    "private video",
+    "has been removed",
+    "does not exist",
+    "sign in to confirm",
+];
+
+fn is_permanent(message: &str) -> bool {
+    let lowered = message.to_lowercase();
+    PERMANENT_MARKERS.iter().any(|m| lowered.contains(m))
+}
 
 pub struct YtdlpBackend {
     yt_dlp_path: PathBuf,
@@ -93,6 +120,18 @@ impl YtdlpBackend {
             .map(str::to_owned)
             .collect())
     }
+    /// Single-shot extraction, used by the retrying `extract_video`.
+    async fn extract_video_once(&self, args: &[String], url: &str) -> anyhow::Result<VideoDetail> {
+        let line = self
+            .run(args, url)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("yt-dlp returned no output for {url}"))?;
+
+        serde_json::from_str(&line)
+            .with_context(|| format!("could not parse yt-dlp output for {url}"))
+    }
 }
 
 fn normalize_channel_url(url: &str, tab: &str) -> String {
@@ -137,21 +176,36 @@ impl YoutubeBackend for YtdlpBackend {
             url.to_string(),
         ];
 
-        let line = self
-            .run(&args, url)
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("yt-dlp returned no output for {url}"))?;
+        let mut last_err = None;
+        for attempt in 1..=MAX_ATTEMPTS {
+            match self.extract_video_once(&args, url).await {
+                Ok(detail) => {
+                    if attempt > 1 {
+                        eprintln!("  -> [retry] {url} succeeded on attempt {attempt}");
+                    }
+                    eprintln!(
+                        "  -> [timing] yt-dlp fetched video in {:.2?}",
+                        start_time.elapsed()
+                    );
+                    return Ok(detail);
+                }
+                Err(e) => {
+                    let message = format!("{e:#}");
+                    if is_permanent(&message) {
+                        return Err(e);
+                    }
+                    eprintln!(
+                        "  -> [retry] {url} attempt {attempt}/{MAX_ATTEMPTS} failed: {message}"
+                    );
+                    last_err = Some(e);
+                    if attempt < MAX_ATTEMPTS {
+                        tokio::time::sleep(RETRY_BASE_DELAY * attempt).await;
+                    }
+                }
+            }
+        }
 
-        let detail: VideoDetail = serde_json::from_str(&line)
-            .with_context(|| format!("could not parse yt-dlp output for {url}"))?;
-
-        eprintln!(
-            "  -> [timing] yt-dlp fetched video in {:.2?}",
-            start_time.elapsed()
-        );
-        Ok(detail)
+        Err(last_err.expect("at least one attempt ran"))
     }
 
     async fn extract_channel(
@@ -236,6 +290,46 @@ impl YoutubeBackend for YtdlpBackend {
             start_time.elapsed()
         );
         Ok(playlist)
+    }
+
+    async fn extract_channel_about(&self, url: &str) -> anyhow::Result<ChannelAbout> {
+        let start_time = Instant::now();
+        // A bare channel URL resolves to its uploads tab, so the `/about` suffix
+        // is what distinguishes the two. normalize_channel_url would append a
+        // tab instead, so build the URL directly.
+        let target_url = format!("{}/about", url.trim_end_matches('/'));
+        eprintln!("[ytdlp] fetching channel metadata: {target_url}");
+
+        let args = vec![
+            "--ies".into(),
+            "youtube:tab,youtube".into(),
+            // Deliberately no --flat-playlist: in flat mode the about tab
+            // yields nothing, and this is what carries the metadata.
+            "--dump-single-json".into(),
+            "--no-warnings".into(),
+            "--no-progress".into(),
+            "--ignore-config".into(),
+            "--skip-download".into(),
+            "--socket-timeout".into(),
+            "30".into(),
+            target_url.clone(),
+        ];
+
+        let line = self
+            .run(&args, &target_url)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("yt-dlp returned no output for {target_url}"))?;
+
+        let about: ChannelAbout = serde_json::from_str(&line)
+            .with_context(|| format!("could not parse yt-dlp about output for {target_url}"))?;
+
+        eprintln!(
+            "[ytdlp] channel metadata fetched in {:.2?}",
+            start_time.elapsed()
+        );
+        Ok(about)
     }
 
     async fn extract_channel_playlists(

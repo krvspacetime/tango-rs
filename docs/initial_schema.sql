@@ -18,6 +18,7 @@
 CREATE TABLE IF NOT EXISTS public.channels (
   id text NOT NULL,
   handle text,
+  description text,
   uploads_playlist_id text,
   title text,
   thumbnail_url text,
@@ -49,6 +50,11 @@ CREATE TABLE IF NOT EXISTS public.videos (
   comment_count bigint,
   default_language text,
   live_broadcast_content text,
+  -- Which channel tab this video was harvested from: videos, shorts, or live.
+  -- NULL when the video came from a playlist or a direct URL, where no single
+  -- tab is meaningful. A Short belongs to 'shorts' and a normal upload to
+  -- 'videos'; a later harvest from a different tab overwrites the value.
+  source_tab text,
   stats_refreshed_at timestamp with time zone,
   created_at timestamp with time zone NOT NULL,
   updated_at timestamp with time zone NOT NULL,
@@ -119,6 +125,8 @@ CREATE INDEX IF NOT EXISTS playlists_fts_idx
 --   WHERE channel_id = $1 ORDER BY published_at DESC
 CREATE INDEX IF NOT EXISTS videos_channel_published_idx
   ON public.videos (channel_id, published_at DESC);
+CREATE INDEX IF NOT EXISTS videos_source_tab_idx
+  ON public.videos (source_tab) WHERE source_tab IS NOT NULL;
 CREATE INDEX IF NOT EXISTS playlists_channel_idx
   ON public.playlists (channel_id);
 

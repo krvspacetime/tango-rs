@@ -25,6 +25,9 @@ pub struct Model {
     pub comment_count: Option<i64>,
     pub default_language: Option<String>,
     pub live_broadcast_content: Option<String>,
+    /// Which channel tab this video was harvested from. See ChannelAbout for
+    /// why the remaining channel statistics are nullable.
+    pub source_tab: Option<String>,
     pub stats_refreshed_at: Option<DateTimeWithTimeZone>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
@@ -102,6 +105,7 @@ impl From<VideoRecord> for ActiveModel {
             } else {
                 "none".to_string()
             })),
+            source_tab: Set(record.source_tab),
             stats_refreshed_at: Set(Some(now)),
             created_at: Set(now),
             updated_at: Set(now),
