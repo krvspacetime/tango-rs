@@ -148,19 +148,23 @@ nothing in memory — records go straight to the database as they are extracted.
 tracks, and `auto_langs` lists only languages with a **native** auto-generated
 VTT track, with machine translations filtered out.
 
-The same value is persisted to `videos.subtitle_availability` as
-`{"manual_langs": [...], "auto_langs": [...]}`, because otherwise the only
-record of which captions a video has is the harvest that found them.
+The same value is persisted to `videos.subtitle_availability`, including the
+signed `timedtext` download URL for each WebVTT track, because otherwise the
+only record of which captions a video has is the harvest that found them.
 
 | | `videos.subtitle_availability` after… |
 | --- | --- |
-| a yt-dlp harvest | set, and refreshed on every re-harvest |
+| a yt-dlp harvest | set with download URLs, and refreshed on every re-harvest |
 | a v3 harvest of the same video | left untouched — v3 cannot see caption tracks |
 | a v3-only harvest | `NULL` |
 
 `NULL` means **unknown**, not *none*, and the distinction is load-bearing: a
 transcript source policy that read it as "no captions" would skip every
 v3-harvested video as though it had nothing to fetch.
+
+The stored URLs are signed and expire in about six hours, which is why
+[tango-rs transcript](#transcript) treats an unusable URL as a reason to
+rediscover rather than as a failure.
 
 Note that `auto_langs` can contain `en-orig`, yt-dlp's marker for the original
 ASR track before translation. It is a genuine track, but it is a synthetic code
@@ -684,15 +688,38 @@ network cost.
    `videos.captions_available = false` is the only value that saves a call;
    `NULL` is unknown and is worth attempting.
 2. **Uses stored availability if there is any**, otherwise spends one call
-   discovering it — and **stores it**, so that is paid once per video ever.
+   discovering it — and **stores it**, including the signed download URLs, so
+   the cost is paid once per video rather than once per run.
 3. **Resolves the request** against what is actually available. An unresolvable
    request stays unresolved; no substitute is invented, and the run prints the
    tracks that were on offer.
-4. **Fetches, parses, stores.**
+4. **Fetches over HTTP, parses, stores.**
 
-Discovery and fetch are two separate yt-dlp invocations, because `--dump-json`
-and `--list-subs` both put yt-dlp into an information-only mode in which
-`--write-subs` writes nothing. A fetch is roughly 11s.
+### One yt-dlp call per video, not two
+
+The yt-dlp payload already carries a signed `timedtext` URL for every WebVTT
+track, so downloading the file is a plain `GET` — there is no need to invoke
+yt-dlp a second time. Measured 2026-09-28:
+
+| | 10 videos | per video |
+| --- | --- | --- |
+| two yt-dlp calls per video | 285s | ~28s |
+| one discovery + HTTP `GET` | 108s | ~11s |
+| stored URLs still valid | 17s | ~1.7s |
+
+The stored URLs are signed and expire in about six hours, so that last row is
+the same-day case. A run the next morning rediscovers and costs what the first
+run costs.
+
+An earlier version did spend two yt-dlp calls, because `--dump-json` and
+`--list-subs` both put yt-dlp into an information-only mode in which
+`--write-subs` writes nothing. That constraint is real; it just does not bind
+when the payload already contains the URL.
+
+Note that YouTube currently serves a `variant=gemini` track as the only
+automatic WebVTT for many videos, so an `auto` transcript may be an
+AI-rewritten rendering rather than raw ASR. That is one of the reasons `source`
+is part of the transcript primary key.
 
 ### Searching what it stored
 

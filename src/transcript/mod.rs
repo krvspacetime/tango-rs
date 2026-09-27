@@ -25,6 +25,7 @@
 //! finds a position to seek to.
 
 pub mod dedup;
+pub mod fetch;
 pub mod normalize;
 pub mod runner;
 pub mod vtt;

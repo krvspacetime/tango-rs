@@ -83,6 +83,22 @@ pub struct VideoDetail {
     pub automatic_captions: Option<HashMap<String, Vec<SubtitleVariant>>>,
 }
 
+/// One downloadable caption track.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct SubtitleTrack {
+    pub lang: String,
+    /// `manual` or `auto`. Matches the value stored in the transcript primary
+    /// key, so a resolved hit can be fetched without re-deriving it.
+    pub source: String,
+    /// A signed `timedtext` URL from the yt-dlp payload.
+    ///
+    /// Time-limited: YouTube issues these with an `expire` parameter, roughly
+    /// six hours out. A stale URL fails rather than returning the wrong
+    /// content, so the fetch treats that as "rediscover" instead of as an
+    /// error. Machine translations are never included.
+    pub url: String,
+}
+
 /// Caption tracks available for a video, split by how they were made.
 ///
 /// `Serialize` and `Deserialize` because this is written to
@@ -91,10 +107,17 @@ pub struct VideoDetail {
 /// direction would make the column write-only. The field names are the JSON
 /// keys in the `--output` snapshot and in the database, so they are part of an
 /// existing contract - not something to rename for tidiness.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
 pub struct SubtitleAvailability {
     pub manual_langs: Vec<String>,
     pub auto_langs: Vec<String>,
+    /// The download URLs, when the availability came from a yt-dlp payload.
+    ///
+    /// `Vec`, not `Option<Vec<_>>`, so a row written before this field existed
+    /// deserialises to an empty list rather than failing. Empty means "no
+    /// usable URL", which the caller answers by rediscovering.
+    #[serde(default)]
+    pub tracks: Vec<SubtitleTrack>,
 }
 
 #[derive(Debug, Serialize, Clone)]

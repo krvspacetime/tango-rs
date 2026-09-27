@@ -5,19 +5,33 @@
 //! `--backend v3` run that quietly shelled out to yt-dlp would make the
 //! backend choice a lie and hide a network cost.
 //!
-//! The cost model, measured on 2026-09-27 and the reason for the shape of this
-//! loop: discovery and fetch are two separate yt-dlp invocations, because
-//! `--dump-json` and `--list-subs` both put yt-dlp into an information-only
-//! mode in which `--write-subs` writes nothing. A fetch is ~11s.
+//! The cost model, measured on 2026-09-28 and the reason for the shape of this
+//! loop. A transcript pass makes **one** yt-dlp call per video, the discovery
+//! that lists the available tracks - and that call also hands back a signed
+//! `timedtext` URL for every WebVTT track, so downloading the file is an
+//! ordinary GET rather than a second subprocess.
+//!
+//! An earlier version spent two yt-dlp calls per video, because `--dump-json`
+//! and `--list-subs` both put yt-dlp into an information-only mode in which
+//! `--write-subs` writes nothing, so a fetch had to be a separate invocation.
+//! It worked, and was ~20x slower than it needed to be: ~700ms for the GET
+//! against ~15s for a yt-dlp fetch that re-extracts the YouTube webpage to
+//! find a URL the payload already contained. Ten videos went from 285s to 108s
+//! on the pass that populates the URLs, and to 17s on the next.
 //!
 //! So the loop is:
 //!
 //!   1. skip anything the Data API already said has no captions - the one
 //!      value that saves a call
-//!   2. use stored availability when there is any, otherwise spend one call
-//!      discovering it and *store it*, so this is paid once per video ever
+//!   2. use stored availability - and the signed URLs in it - when there are
+//!      any, otherwise spend one call discovering them and **store that**, so
+//!      the cost is paid once per video rather than once per run
 //!   3. resolve the request against what is actually available
-//!   4. fetch, parse, store
+//!   4. fetch over HTTP, parse, store
+//!
+//! The stored URLs expire, about six hours out. That is the trade for not
+//! paying a second subprocess: a run the next morning rediscovers, and costs
+//! what the first run costs rather than what the second one did.
 //!
 //! Everything is keyed on (video, language, source), so a re-run refreshes
 //! rather than duplicating, and `--skip-existing` turns it into a resume.
@@ -34,6 +48,7 @@ use crate::services::youtube::subtitle_policy::{
     SubtitleSourcePolicy, resolve_subtitles,
 };
 use crate::services::youtube::ytdlp::YtdlpBackend;
+use crate::transcript::fetch::{fetch_caption, is_recoverable};
 use crate::transcript::{deduplicate_blocks, parse_vtt_cues};
 
 /// How far to let a run get before stopping, and what to ask for.
@@ -65,11 +80,6 @@ pub struct TranscriptReport {
 
 fn watch_url(video_id: &str) -> String {
     format!("https://www.youtube.com/watch?v={video_id}")
-}
-
-/// Scratch directory for the caption files yt-dlp writes.
-fn scratch_dir() -> PathBuf {
-    std::env::temp_dir().join("tango-rs-transcript")
 }
 
 pub struct TranscriptRunner {
@@ -240,7 +250,10 @@ impl TranscriptRunner {
                 continue;
             }
 
-            match self.fetch_one(&target.id, lang, source).await {
+            match self
+                .fetch_one(&target.id, lang, source, &availability, report)
+                .await
+            {
                 Ok(count) => {
                     report.fetched += 1;
                     eprintln!(
@@ -258,16 +271,41 @@ impl TranscriptRunner {
     }
 
     /// One video, one language, one source.
+    ///
+    /// Prefers the URL already stored alongside the availability. Those URLs
+    /// are signed and expire, so one recorded earlier fails rather than
+    /// returning the wrong content - which is a signal to rediscover, not to
+    /// give up.
     async fn fetch_one(
         &self,
         video_id: &str,
         lang: &str,
         source: SubtitleSource,
+        availability: &SubtitleAvailability,
+        report: &mut TranscriptReport,
     ) -> anyhow::Result<usize> {
-        let vtt = self
-            .backend
-            .fetch_subtitle(&watch_url(video_id), video_id, lang, source, &scratch_dir())
-            .await?;
+        let stored = availability
+            .tracks
+            .iter()
+            .find(|t| t.lang == lang && t.source == source.as_str())
+            .map(|t| t.url.clone());
+
+        let vtt = match stored {
+            Some(url) => match fetch_caption(&url).await {
+                Ok(vtt) => vtt,
+                Err(e) if is_recoverable(&e) => {
+                    eprintln!(
+                        "[transcript] {video_id}: stored {lang} URL unusable ({e}); rediscovering"
+                    );
+                    self.rediscover(video_id, lang, source, report).await?
+                }
+                Err(e) => return Err(anyhow::anyhow!("{e}")),
+            },
+            // A row written before URLs were stored, or one whose payload had
+            // no WebVTT for this track. A signed URL cannot be synthesised, so
+            // discovery is the only way to get one.
+            None => self.rediscover(video_id, lang, source, report).await?,
+        };
 
         let cues = parse_vtt_cues(&vtt);
         if cues.is_empty() {
@@ -280,6 +318,43 @@ impl TranscriptRunner {
             .await?;
         let _ = self.db.set_transcript_status(video_id, "fetched").await;
         Ok(cues.len())
+    }
+
+    /// Re-runs discovery and re-downloads, so an expired URL is replaced
+    /// rather than merely reported.
+    async fn rediscover(
+        &self,
+        video_id: &str,
+        lang: &str,
+        source: SubtitleSource,
+        report: &mut TranscriptReport,
+    ) -> anyhow::Result<String> {
+        report.discovered += 1;
+        let availability = self
+            .backend
+            .subtitle_availability(&watch_url(video_id))
+            .await
+            .map_err(|e| anyhow::anyhow!("discovery failed for {video_id}: {e:#}"))?;
+        let _ = self
+            .db
+            .save_subtitle_availability(video_id, &availability)
+            .await;
+
+        let url = availability
+            .tracks
+            .iter()
+            .find(|t| t.lang == lang && t.source == source.as_str())
+            .map(|t| t.url.clone())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "discovery for {video_id} has no {lang} ({}) track to download",
+                    source.as_str()
+                )
+            })?;
+
+        fetch_caption(&url)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     fn report(&self, report: &TranscriptReport, elapsed: std::time::Duration) {
@@ -414,6 +489,7 @@ mod tests {
         let availability = SubtitleAvailability {
             manual_langs: vec!["en".to_string()],
             auto_langs: vec!["en".to_string(), "es".to_string()],
+            tracks: Vec::new(),
         };
         let (manual, auto) = availability_sets(&availability);
         assert!(manual.contains("en"));

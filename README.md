@@ -263,9 +263,10 @@ cost a yt-dlp call per video and a `--backend v3` run that quietly shelled out t
 yt-dlp would make the backend choice a lie.
 
 Videos the Data API already reported as having no captions are skipped, and
-whatever the run learns about which languages a video has is stored, so a later
-run does not pay for discovery again. A request that cannot be satisfied stays
-unresolved rather than being quietly filled with a different language. See
+whatever the run learns about which languages a video has — including the signed
+download URL for each track — is stored, so a later run does not pay for
+discovery again. A request that cannot be satisfied stays unresolved rather than
+being quietly filled with a different language. See
 [docs/commands.md](docs/commands.md#transcript).
 
 ## Harvest a video
@@ -407,7 +408,7 @@ Two caveats on data fidelity, both current behaviour rather than misconfiguratio
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # 151 tests, all offline
+cargo test       # 160 tests, all offline
 ```
 
 The tests are all offline and need neither a database nor a network: they cover

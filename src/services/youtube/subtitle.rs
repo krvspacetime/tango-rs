@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::models::youtube::{SubtitleAvailability, VideoDetail};
+use crate::models::youtube::{SubtitleAvailability, SubtitleTrack, VideoDetail};
 
 pub fn inspect_subtitles(detail: &VideoDetail) -> SubtitleAvailability {
     let empty = HashMap::new();
@@ -22,9 +22,37 @@ pub fn inspect_subtitles(detail: &VideoDetail) -> SubtitleAvailability {
         .collect();
     auto_langs.sort();
 
+    let mut tracks = Vec::new();
+    for (source, pool) in [("manual", manual), ("auto", auto)] {
+        for (lang, variants) in pool {
+            for track in variants {
+                // WebVTT only: it is what the parser reads, and accepting
+                // another format here would store a URL the fetch cannot use.
+                // Native only, because a machine translation is a rendering of
+                // some other track rather than a track in this language.
+                if track.ext.as_deref() != Some("vtt") || !track.is_native() {
+                    continue;
+                }
+                let Some(url) = track.url.as_ref().filter(|u| !u.is_empty()) else {
+                    continue;
+                };
+                let track = SubtitleTrack {
+                    lang: lang.clone(),
+                    source: source.to_string(),
+                    url: url.clone(),
+                };
+                if !tracks.contains(&track) {
+                    tracks.push(track);
+                }
+            }
+        }
+    }
+    tracks.sort_by(|a, b| (&a.lang, &a.source).cmp(&(&b.lang, &b.source)));
+
     SubtitleAvailability {
         manual_langs,
         auto_langs,
+        tracks,
     }
 }
 
@@ -84,14 +112,65 @@ mod tests {
         // `videos.subtitle_availability` and in the COMMENT in migration 0008.
         // Renaming either side without the other would leave a column that
         // reads back as empty rather than as an error.
+        //
+        // `tracks` is ordered by (lang, source), so `auto` precedes `manual`
+        // for the same language. Deliberate, for the same reason the language
+        // lists are sorted: two harvests of the same video must produce
+        // identical JSON, or every row looks changed.
         let json = serde_json::to_value(inspect_subtitles(&detail())).unwrap();
         assert_eq!(
             json,
             serde_json::json!({
                 "manual_langs": ["en"],
                 "auto_langs": ["en"],
+                "tracks": [
+                    {"lang": "en", "source": "auto", "url": "https://example/en-auto.vtt"},
+                    {"lang": "en", "source": "manual", "url": "https://example/en.vtt"},
+                ],
             })
         );
+    }
+
+    #[test]
+    fn a_translation_never_reaches_the_download_list() {
+        // It is excluded from the language lists, so it must be excluded here
+        // too - otherwise a fetch could store a French transcript the
+        // resolver never asked for.
+        let availability = inspect_subtitles(&detail());
+        assert!(availability.tracks.iter().all(|t| t.lang != "fr"));
+    }
+
+    #[test]
+    fn a_row_written_before_tracks_existed_still_deserialises() {
+        // Availability is persisted, so the shape can change under a stored
+        // row. Failing here would make every previously harvested video
+        // unreadable rather than merely missing a URL.
+        let old: SubtitleAvailability =
+            serde_json::from_str(r#"{"manual_langs":["en"],"auto_langs":[]}"#).unwrap();
+        assert!(old.tracks.is_empty());
+    }
+
+    #[test]
+    fn a_track_without_a_url_is_not_usable_and_is_dropped() {
+        let no_url =
+            serde_json::from_str(r#"{"id":"abc","title":"T","subtitles":{"en":[{"ext":"vtt"}]}}"#)
+                .unwrap();
+        let availability = inspect_subtitles(&no_url);
+        // The language is still known, so the policy can still reason about
+        // it; there is just nothing to download.
+        assert_eq!(availability.manual_langs, vec!["en".to_string()]);
+        assert!(availability.tracks.is_empty());
+    }
+
+    #[test]
+    fn a_non_vtt_format_is_not_offered_for_download() {
+        // The parser reads WebVTT. Storing a json3 URL would fetch successfully
+        // and then fail to parse, which is a far worse error than not having it.
+        let srv = serde_json::from_str(
+            r#"{"id":"abc","title":"T","subtitles":{"en":[{"ext":"srv3","url":"u"}]}}"#,
+        )
+        .unwrap();
+        assert!(inspect_subtitles(&srv).tracks.is_empty());
     }
 
     #[test]
@@ -112,11 +191,12 @@ mod tests {
         let availability = inspect_subtitles(&none);
         assert!(availability.manual_langs.is_empty());
         assert!(availability.auto_langs.is_empty());
+        assert!(availability.tracks.is_empty());
 
         let json = serde_json::to_value(&availability).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({ "manual_langs": [], "auto_langs": [] })
+            serde_json::json!({ "manual_langs": [], "auto_langs": [], "tracks": [] })
         );
     }
 }
