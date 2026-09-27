@@ -22,7 +22,7 @@ end to end.** This document is the honest distance from that goal.
 | Resumable harvests | **Works** — `--skip-existing` |
 | Completeness tracking | **Works** — `channels.last_full_sync_at` |
 | FTS columns in PostgreSQL | **Work** — verified with `ts_rank` |
-| FTS queryable from the app | **No search command exists** |
+| FTS queryable from the app | **Works** — `tango-rs search`, two-tier, videos and playlists |
 | Data API v3 channel harvest | **Works** — ~60 videos in 3s, fills every channel statistic |
 | Automatic yt-dlp fallback on quota exhaustion | **No** — reported, not acted on. Resume makes it survivable instead |
 | Resumable v3 harvests | **Works** — per-page commits + stored page token |
@@ -104,7 +104,7 @@ unreachable except by hand-writing a `psql` query.
 
 A `search <query>` subcommand needs: a `--limit`, a scope filter
 (`--channel`, `--playlist`), and ranked output. The queries to run are already
-collected in [commands.md](commands.md#full-text-search).
+collected in [commands.md](commands.md#search).
 
 ### 3. "All" is not expressible — P0 for the goal
 
@@ -323,7 +323,7 @@ are done; what follows is what remains.
    restarting at 1, so membership is not fabricated for those. The v3 backend
    reports real positions and `playlist_item_id` for the uploads playlist.
 1. ~~Add a `search` subcommand.~~ **Next.** Closes gap 2. Queries are
-   already written up in [commands.md](commands.md#full-text-search). Keep it on
+   already written up in [commands.md](commands.md#search). Keep it on
    Postgres FTS: `search.list` costs 100 units per call, a hundredth of the
    daily budget for one query.
 2. ~~Make harvests survivable.~~ **Done.** Each v3 page commits on its own and

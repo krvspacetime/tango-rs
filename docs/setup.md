@@ -524,7 +524,7 @@ validation or fallback logic is needed.
 The `fts` columns work correctly in PostgreSQL, but tango-rs has no search
 command and no code that references `fts` at all. Today, full-text search
 requires writing the `psql` query by hand. See
-[commands.md](commands.md#full-text-search) for the queries to use.
+[commands.md](commands.md#search) for the queries to use.
 
 This is the remaining blocker for an end-to-end "harvest a channel with FTS":
 harvesting and searching are both necessary, and only harvesting is built.

@@ -39,6 +39,46 @@ pub enum Subcommand {
     Channel(ChannelCommand),
     Migrate(MigrateCommand),
     Categorize(CategorizeCommand),
+    Search(SearchCommand),
+}
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "search")]
+/// Search harvested videos and playlists.
+pub struct SearchCommand {
+    #[argh(positional)]
+    /// words to search for. supports "quoted phrases", OR, and -negation.
+    pub query: String,
+
+    #[argh(option, default = "20")]
+    /// how many results to return (default: 20).
+    pub limit: u32,
+
+    #[argh(option, default = "1")]
+    /// one-based result page (default: 1).
+    pub page: u32,
+
+    #[argh(option)]
+    /// restrict to one channel, by UC... id.
+    pub channel: Option<String>,
+
+    #[argh(switch)]
+    /// literal substring match on the title, skipping full-text search.
+    pub exact: bool,
+
+    #[argh(option, default = "String::from(\"english\")")]
+    /// postgres text search configuration (default: english).
+    pub lang: String,
+
+    #[argh(switch)]
+    /// drop the fuzzy tier and return only full-text matches. trigram
+    /// matching has a noise floor - a nonsense query can score 0.36 against
+    /// an unrelated title - so this is worth it for a precise query.
+    pub no_fuzzy: bool,
+
+    #[argh(switch)]
+    /// print raw json instead of a readable summary.
+    pub json: bool,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -163,7 +203,7 @@ impl From<Subcommand> for Event {
         match sub {
             // Migration and categorize are not harvest events; both are
             // dispatched directly.
-            Subcommand::Migrate(_) | Subcommand::Categorize(_) => {
+            Subcommand::Migrate(_) | Subcommand::Categorize(_) | Subcommand::Search(_) => {
                 unreachable!("handled before dispatch")
             }
             Subcommand::Video(cmd) => Event::HarvestVideo {

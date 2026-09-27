@@ -24,6 +24,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_000002_channel_metadata_and_source_tab::Migration),
             Box::new(m20260101_000003_duration_seconds::Migration),
             Box::new(m20260101_000004_resumable_harvests::Migration),
+            Box::new(m20260101_000005_search::Migration),
         ]
     }
 }
@@ -63,3 +64,4 @@ pub mod m20260101_000001_create_schema;
 pub mod m20260101_000002_channel_metadata_and_source_tab;
 pub mod m20260101_000003_duration_seconds;
 pub mod m20260101_000004_resumable_harvests;
+pub mod m20260101_000005_search;

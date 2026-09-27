@@ -13,7 +13,8 @@ see [todo.md](todo.md).
 - [video](#video)
 - [playlist](#playlist)
 - [channel](#channel)
-- [Full-text search](#full-text-search)
+- [search](#search)
+- [migrate](#migrate)
 - [What each command persists](#what-each-command-persists)
 - [Output files](#output-files)
 - [Exit codes and error reporting](#exit-codes-and-error-reporting)
@@ -485,87 +486,85 @@ A bare filename resolves to the `out/` directory, created on demand. Videos
 harvested from discovered playlists are written to the database but not
 snapshotted.
 
-## Full-text search
+## search
 
-**tango-rs has no search command.** There is no subcommand and no code that
-reads the `fts` columns. The columns exist, are maintained automatically by
-PostgreSQL, and are queryable — but only by hand.
+Searches everything harvested, videos and playlists together, from the
+database. There is no API involved.
 
-The `fts` columns are `GENERATED ALWAYS AS ... STORED` tsvectors built from:
-
-- `title`, weighted `A`
-- `description`, weighted `B`
-
-Rank higher = better match. `websearch_to_tsquery` accepts ordinary
-quoted-phrase, `OR`, and `-negation` syntax.
-
-**Keyword search across videos:**
-
-```sql
-SELECT id, title,
-       ts_rank(fts, websearch_to_tsquery('english', 'spider man')) AS rank
-FROM videos
-WHERE fts @@ websearch_to_tsquery('english', 'spider man')
-ORDER BY rank DESC
-LIMIT 20;
+```powershell
+cargo run -- search "spider web"
 ```
 
-**Weighted title search** — titles outrank descriptions:
+```
+[fts]   0.993  video     Is spider web really stronger than steel?
+                 »spider« »web« really stronger than steel
+                 2026-08-02  wt4p2oalmRY
+[fuzzy]   0.615  video     World's Largest Spiderweb
+                 2026-02-07  Bt3boxwRF84
 
-```sql
-SELECT id, title,
-       ts_rank(fts, websearch_to_tsquery('english', 'quantum')) AS rank
-FROM videos
-WHERE fts @@ websearch_to_tsquery('english', 'quantum')
-ORDER BY rank DESC;
+3 result(s)
 ```
 
-**Highlight the matching terms:**
+| Option | Default | Notes |
+| --- | --- | --- |
+| `<query>` | — | Supports `"quoted phrases"`, `OR`, and `-negation` |
+| `--limit` | `20` | Results per page |
+| `--page` | `1` | One-based |
+| `--channel` | — | Restrict to one channel, by `UC…` id |
+| `--exact` | off | Literal substring on the title, skipping full-text search |
+| `--lang` | `english` | PostgreSQL text search configuration |
+| `--no-fuzzy` | off | Full-text only; drops the trigram tier |
+| `--json` | off | Machine-readable output |
 
-```sql
-SELECT id,
-       ts_headline('english', title,  websearch_to_tsquery('english', 'quantum')) AS title_hl,
-       ts_headline('english', description, websearch_to_tsquery('english', 'quantum')) AS desc_hl
-FROM videos
-WHERE fts @@ websearch_to_tsquery('english', 'quantum')
-ORDER BY ts_rank(fts, websearch_to_tsquery('english', 'quantum')) DESC;
+### Two tiers
+
+A full-text hit is stronger evidence than a fuzzy title match, so results come
+back in tiers and **full-text always sorts above fuzzy**:
+
+| Tier | `matched_by` | How it matched |
+| --- | --- | --- |
+| 1 | `fts` | `ts_rank` over the generated `fts` column (title weight A, description B) |
+| 1 | `substring` | `--exact` literal title match |
+| 0 | `fuzzy` | `word_similarity` over the trigram-indexed title |
+
+The original sorted all four branches by a single `rank`, but `ts_rank` lands
+around 0.03–0.15 for a typical single-term query while `similarity` was
+thresholded at 0.3 — so fuzzy matches sorted *above* genuine full-text ones
+almost every time, which is the opposite of what the `NOT (fts @@ ...)` guards
+were clearly there to achieve. The column is `score`, not `rank`, because
+PostgreSQL parses `rank` in a `UNION`'s `ORDER BY` as the window function and
+rejects it.
+
+### The fuzzy tier has a noise floor
+
+Trigram matching is tolerant by design, which means it also returns noise.
+Measured on this corpus:
+
+| Query | Best `word_similarity` |
+| --- | --- |
+| `the` | 1.000 (correct) |
+| `quantum computr` (typo) | 0.500 (correct) |
+| `spder man` (typo) | 0.400 (correct) |
+| **`zzzznotathing` (nonsense)** | **0.357 (false positive)** |
+| `aaaaaaaaaa` (nonsense) | 0.250 (correctly rejected) |
+
+No threshold separates a genuine typo from nonsense. For a well-formed query,
+`--no-fuzzy` gives full precision:
+
+```powershell
+cargo run -- search "spider web" --no-fuzzy
 ```
 
-**Search within a single channel:**
+## migrate
 
-```sql
-SELECT v.id, v.title, v.published_at
-FROM videos v
-JOIN channels c ON c.id = v.channel_id
-WHERE c.title ILIKE '%veritasium%'
-  AND v.fts @@ websearch_to_tsquery('english', 'black hole')
-ORDER BY ts_rank(v.fts, websearch_to_tsquery('english', 'black hole')) DESC;
+Applies, inspects, or reverts schema migrations. Covered in full in
+[setup.md](setup.md#3-database-schema).
+
+```powershell
+cargo run -- migrate
+cargo run -- migrate --status
+cargo run -- migrate --down 1
 ```
-
-**Search playlists** — the same generated column exists on `playlists`:
-
-```sql
-SELECT id, title,
-       ts_rank(fts, websearch_to_tsquery('english', 'computing')) AS rank
-FROM playlists
-WHERE fts @@ websearch_to_tsquery('english', 'computing')
-ORDER BY rank DESC;
-```
-
-**Everything a video belongs to**, combining FTS with the join tables:
-
-```sql
-SELECT v.id, v.title, p.title AS playlist, pv.position
-FROM videos v
-JOIN playlist_videos pv ON pv.video_id = v.id
-JOIN playlists p ON p.id = pv.playlist_id
-WHERE v.fts @@ websearch_to_tsquery('english', 'tutorial')
-ORDER BY v.title, pv.position;
-```
-
-The transcript tables (`video_transcripts`, `video_transcript_documents`) are
-part of the schema but nothing ever writes to them, and `videos.transcript_status`
-is hardcoded to `'pending'`. Transcript text is therefore **not** searchable.
 
 ## What each command persists
 
@@ -575,7 +574,9 @@ is hardcoded to `'pending'`. Transcript text is therefore **not** searchable.
 | `playlist` (no `--collect-videos`) | stub | — | upsert | — |
 | `playlist --collect-videos` | stub | upsert | upsert | upsert |
 | `channel` (no `--collect-playlists`) | stub | upsert | — | — |
-| `channel --collect-playlists` | stub | upsert | upsert | upsert (broken) |
+| `channel --collect-playlists` | stub | upsert | upsert | upsert |
+| `categorize` | — | marks `source_tab` | — | — |
+| `search` | — | — | — | — (read-only) |
 
 "Stub" means the channel row exists only to satisfy the foreign key.
 

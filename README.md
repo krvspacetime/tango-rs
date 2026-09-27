@@ -9,7 +9,7 @@ It is a metadata-ingestion tool, not a downloader. It records video details,
 caption-language availability, playlists, channels, and playlist membership. It
 does not download media or caption files.
 
-> ### Project status: channel harvest works; search does not
+> ### Project status: channel harvest and search both work
 >
 > **Two backends.** `ytdlp` (default) works for videos, playlists, and every
 > channel tab, and is the only one that can tell a Short from an ordinary
@@ -19,9 +19,12 @@ does not download media or caption files.
 > `view_count`, `uploads_playlist_id`, real playlist positions, and
 > `playlist_item_id`. It needs `YOUTUBE_API_KEY`.
 >
-> A channel can now be fully harvested, and the database knows whether a
-> harvest was complete. What remains is **searching** what was collected, and
-> automatic fallback to yt-dlp when the daily API quota runs out.
+> A channel can be fully harvested, the database knows whether a harvest was
+> complete, an interrupted run resumes where it stopped, and
+> `tango-rs search` finds across everything collected.
+>
+> Not yet: automatic fallback to yt-dlp when the daily API quota runs out, and
+> transcript search — that needs transcript harvesting first.
 >
 > Full findings, with reproduction steps and a suggested order of work, are in
 > **[docs/todo.md](docs/todo.md)**.
@@ -209,6 +212,17 @@ upload, so this lists the channel's Shorts tab with yt-dlp — one flat call, no
 one per video — and records the answer. Run it after a harvest. See
 [docs/commands.md](docs/commands.md#mark-shorts).
 
+## Search
+
+```powershell
+cargo run -- search "spider web"
+cargo run -- search "quantum computr" --no-fuzzy    # full-text only
+```
+
+Searches everything harvested, videos and playlists together, from the
+database. Full-text hits always rank above fuzzy title matches. See
+[docs/commands.md](docs/commands.md#search).
+
 ## Harvest a video
 
 ```powershell
@@ -276,21 +290,20 @@ Works. Note that without `--collect-videos` no video records exist, so
 
 ### Search
 
-There is no search command. FTS is a PostgreSQL feature that tango-rs
-maintains but does not yet query, so searches are written as SQL. Ready-to-run
-queries — ranked, weighted, highlighted, and channel-scoped — are collected in
-[docs/commands.md](docs/commands.md#full-text-search).
+Searches everything harvested, videos and playlists together, from the
+database. Full-text hits always rank above fuzzy title matches.
 
-The core pattern:
-
-```sql
-SELECT id, title,
-       ts_rank(fts, websearch_to_tsquery('english', 'your query')) AS rank
-FROM videos
-WHERE fts @@ websearch_to_tsquery('english', 'your query')
-ORDER BY rank DESC
-LIMIT 20;
+```powershell
+cargo run -- search "spider web"
+cargo run -- search "quantum computr" --no-fuzzy    # full-text only
+cargo run -- search "spider web" --channel UCHnyfMqiRRG1u-2MsSQLbXA
+cargo run -- search "spider web" --json
 ```
+
+The fuzzy tier has a noise floor — a nonsense query scores 0.36 against
+unrelated titles, against 0.40 for a genuine typo — so `--no-fuzzy` is worth it
+for a precise query. Details in
+[docs/commands.md](docs/commands.md#search).
 
 ## How it works
 

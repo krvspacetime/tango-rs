@@ -8,6 +8,7 @@ mod duration;
 mod entities;
 mod migration;
 mod models;
+mod search;
 mod services;
 
 use crate::app::App;
@@ -121,6 +122,69 @@ async fn run_categorize(config: &AppConfig, cmd: cli::CategorizeCommand) -> anyh
     Ok(())
 }
 
+/// Runs a search and prints the results.
+async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Result<()> {
+    let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
+    let query = crate::search::SearchQuery {
+        text: cmd.query.clone(),
+        page: cmd.page,
+        page_size: cmd.limit,
+        exact_only: cmd.exact,
+        channel_id: cmd.channel.clone(),
+        text_config: cmd.lang.clone(),
+        include_fuzzy: !cmd.no_fuzzy,
+    };
+    let hits = crate::search::search(&db, &query).await?;
+
+    if hits.is_empty() {
+        eprintln!("no results for {:?}", cmd.query);
+        // Not an error: an empty result set is an answer, not a failure.
+        return Ok(());
+    }
+
+    if cmd.json {
+        let payload: Vec<serde_json::Value> = hits
+            .iter()
+            .map(|hit| {
+                serde_json::json!({
+                    "id": hit.id,
+                    "channel_id": hit.channel_id,
+                    "title": hit.title,
+                    "description": hit.description,
+                    "thumbnail_url": hit.thumbnail_url,
+                    "published_at": hit.published_at,
+                    "source": hit.source,
+                    "score": hit.score,
+                    "match_tier": hit.match_tier,
+                    "matched_by": hit.matched_by,
+                    "snippet": hit.snippet,
+                    "reference": hit.reference(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+
+    for hit in &hits {
+        println!(
+            "[{}]  {:>6}  {:<8}  {}",
+            hit.matched_by,
+            format!("{:.3}", hit.score),
+            hit.source,
+            hit.title
+        );
+        if hit.snippet != hit.title {
+            println!("                 {}", hit.snippet);
+        }
+        if let Some(published) = hit.published_at {
+            println!("                 {}  {}", published.date_naive(), hit.id);
+        }
+    }
+    println!("\n{} result(s)", hits.len());
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // 1. Load configuration
@@ -135,6 +199,7 @@ async fn main() -> anyhow::Result<()> {
     let event = match args.subcommand {
         cli::Subcommand::Migrate(cmd) => return run_migrate(&config, cmd).await,
         cli::Subcommand::Categorize(cmd) => return run_categorize(&config, cmd).await,
+        cli::Subcommand::Search(cmd) => return run_search(&config, cmd).await,
         other => Event::from(other),
     };
 
