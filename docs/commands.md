@@ -15,6 +15,7 @@ see [todo.md](todo.md).
 - [channel](#channel)
 - [search](#search)
 - [migrate](#migrate)
+- [doctor](#doctor)
 - [What each command persists](#what-each-command-persists)
 - [Output files](#output-files)
 - [Exit codes and error reporting](#exit-codes-and-error-reporting)
@@ -41,7 +42,7 @@ cargo build --release
 
 | Option | Values | Default | Notes |
 | --- | --- | --- | --- |
-| `--backend` | `ytdlp`, `yt-dlp`, `v3`, `youtube-v3` | `ytdlp` | `v3` parses fine and then exits with "YouTube v3 API backend is not implemented yet!". |
+| `--backend` | `ytdlp`, `yt-dlp`, `v3`, `youtube-v3` | `ytdlp` | `v3` needs `YOUTUBE_API_KEY` and is implemented for channel harvests only. See [Backends](#backends). |
 | `--help`, `help` | — | — | Requires a valid `.env` to be present. See [setup.md](setup.md#53-startup-ordering-gotcha). |
 
 `--backend ytdlp` and `--backend yt-dlp` are equivalent, matched
@@ -287,32 +288,37 @@ tab is left alone. Note that `--collect-playlists` always queries the
 | Playlists (`/playlists`) | Yes — discovered, and their videos with `--collect-videos` |
 | Posts (`/posts`) | Not implemented |
 | Community (`/community`) | Not implemented |
-| About (`/about`) | Not implemented — this is where channel-level stats live |
+| About (`/about`) | Yes — channel metadata. Costs one extra request; skip with `--skip-channel-refresh`. |
 
-### Channel rows are stubs
+### How much of a channel row is real
 
-The `channels` table receives only `id`, `title`, `thumbnail_url`, and
-timestamps. Every statistic column is left `NULL`:
+A v3 channel harvest fills every column. The yt-dlp path fetches `/about` and
+fills the handle, title, description, thumbnails, subscriber count, and the
+refresh timestamp, but leaves the rest untouched:
 
 ```text
-handle, uploads_playlist_id, thumbnails, subscriber_count, video_count,
-view_count, hidden_subscriber_count, stats_refreshed_at, last_full_sync_at,
-latest_published_at
+video_count, view_count, hidden_subscriber_count, uploads_playlist_id
 ```
 
-So the videos of a channel are collected, but the channel's own public metadata
-is not. This is the single largest gap against "harvest a channel's public
-data".
+Those are `NULL` on a database only ever harvested through yt-dlp, and yt-dlp
+does not expose them — the Data API is the only source. They are deliberately
+left as they are rather than zeroed, so a yt-dlp refresh after a v3 harvest
+does not erase what the v3 run recorded.
 
-### Uploads playlist membership is not recorded
+A `channel` run that cannot identify the channel still writes a stub row with
+only an id, which is what satisfies the videos foreign key.
 
-A channel-tab run upserts videos and sets `videos.channel_id`, but it never
-writes `playlist_videos` rows and never creates the channel's `UC…` uploads
-playlist row. So after a channel-only run, `playlist_videos` is empty and the
-uploads playlist does not exist in `playlists`. Verify with:
+### Uploads playlist membership
+
+A channel-tab run upserts videos, sets `videos.channel_id`, and — on the videos
+tab — creates the channel's `UC…` uploads playlist row and links each video to
+it, so `playlist_videos` is not empty afterwards.
+
+Membership is videos-tab only: yt-dlp reports the same playlist id for the
+shorts and live tabs, so it is not fabricated for them. Verify with:
 
 ```sql
-SELECT count(*) FROM playlist_videos;  -- 0
+SELECT count(*) FROM playlist_videos;
 ```
 
 ### Channel metadata
@@ -566,6 +572,66 @@ cargo run -- migrate --status
 cargo run -- migrate --down 1
 ```
 
+`--down` refuses to run while anything is still pending, because reverting
+against a partly-migrated database produces a schema matching no version of the
+code.
+
+One migration has no real reverse. `0006` drops stale `search_content`
+overloads, and reverting it would mean recreating the ambiguity it exists to
+remove, so its `down` is a documented no-op. The current function is never
+touched, so a reverted schema still searches correctly — it is just no longer
+protected against the next signature change.
+
+## doctor
+
+Checks that this install works, one layer at a time, without harvesting
+anything. Read-only: it never writes, and it never contacts YouTube beyond
+asking yt-dlp for its version — a `doctor` that hangs on a rate limit is useless
+precisely when it is needed.
+
+```powershell
+cargo run -- doctor
+```
+
+```text
+  ok     yt-dlp    2026.06.09
+  ok     api key   set
+  ok     database  connected
+  ok     schema    6 migrations applied
+  ok     data      110 videos, 1 playlists, 1 channels
+  ok     search    search_content is callable
+```
+
+| Check | `FAIL` when | `warn` when |
+| --- | --- | --- |
+| `yt-dlp` | the executable is missing, or `yt-dlp --version` fails | — |
+| `api key` | never | no key is set |
+| `database` | the connection is refused, or does not complete in time | — |
+| `schema` | any migration is pending, or its state cannot be read | — |
+| `data` | the row-count query fails | the database is empty |
+| `search` | `search_content` is missing or not callable | — |
+
+A missing API key is a warning rather than a failure because the yt-dlp backend
+does not need one, and failing there would make the command useless for exactly
+the setup it should reassure. The command exits non-zero only if some check is
+`FAIL`, so it can gate a deploy or a cron job.
+
+The `search` check is separate from `schema` on purpose: the search function
+arrived in a later migration than the tables, so a database can have every
+table and still be unable to search.
+
+### Timeouts
+
+The database section is bounded twice. The connection gets 5 seconds, which is
+what an unreachable host actually waits on — left unset, sqlx retries for
+roughly half a minute and surfaces a generic timeout instead of the reason. A
+20-second backstop behind that covers a database that connects and then stops
+answering.
+
+Checks that finished before the deadline are still reported, so "connected, then
+nothing came back from the schema query" narrows the fault further than a bare
+timeout would.
+
 ## What each command persists
 
 | | `channels` | `videos` | `playlists` | `playlist_videos` |
@@ -577,6 +643,7 @@ cargo run -- migrate --down 1
 | `channel --collect-playlists` | stub | upsert | upsert | upsert |
 | `categorize` | — | marks `source_tab` | — | — |
 | `search` | — | — | — | — (read-only) |
+| `doctor` | — | — | — | — (read-only) |
 
 "Stub" means the channel row exists only to satisfy the foreign key.
 

@@ -68,10 +68,14 @@ cargo run -- migrate
 ```
 
 ```
-[migrate] applying 3 migration(s):
+```text
+[migrate] applying 6 migration(s):
   - m20260101_000001_create_schema
   - m20260101_000002_channel_metadata_and_source_tab
   - m20260101_000003_duration_seconds
+  - m20260101_000004_resumable_harvests
+  - m20260101_000005_search
+  - m20260101_000006_drop_stale_search_overloads
 [migrate] done
 ```
 
@@ -178,10 +182,11 @@ isolation, is in [docs/setup.md](docs/setup.md#verifying-the-installation).
 
 ```text
 tango-rs [--backend <backend>] <video|playlist|channel> <url> [options]
+tango-rs <migrate|categorize|search|doctor> [options]
 ```
 
 `--backend ytdlp` is the default (`yt-dlp` is accepted as a synonym).
-`--backend v3` parses and then exits with a "not implemented" error.
+`--backend v3` needs `YOUTUBE_API_KEY` and is implemented for channel harvests.
 
 ### Backends
 
@@ -222,6 +227,27 @@ cargo run -- search "quantum computr" --no-fuzzy    # full-text only
 Searches everything harvested, videos and playlists together, from the
 database. Full-text hits always rank above fuzzy title matches. See
 [docs/commands.md](docs/commands.md#search).
+
+## Diagnose an install
+
+```powershell
+cargo run -- doctor
+```
+
+```text
+  ok     yt-dlp    2026.06.09
+  ok     api key   set
+  ok     database  connected
+  ok     schema    6 migrations applied
+  ok     data      110 videos, 1 playlists, 1 channels
+  ok     search    search_content is callable
+```
+
+Checks each layer in turn and exits non-zero if anything is broken, so it can
+gate a deploy or a cron job. Read-only, and it never contacts YouTube beyond
+asking yt-dlp for its version. A missing API key is a warning, not a failure,
+because the yt-dlp backend does not need one. See
+[docs/commands.md](docs/commands.md#doctor).
 
 ## Harvest a video
 
@@ -344,22 +370,29 @@ GIN indexes on both columns are created by the schema.
 
 Two caveats on data fidelity, both current behaviour rather than misconfiguration:
 
-- `channels` rows are **stubs** — only `id`, `title`, `thumbnail_url`, and
-  timestamps. Every statistic column is `NULL`.
-- Uploads playlist membership is not recorded, so `playlist_videos` is empty
-  after a channel-only run.
+- **Channel statistics depend on the backend.** A v3 harvest fills every
+  column. The yt-dlp path fills the handle, title, description, thumbnails, and
+  subscriber count from `/about`, but `video_count`, lifetime `view_count`, and
+  `hidden_subscriber_count` need the Data API.
+- **Uploads membership is videos-tab only.** yt-dlp reports the same playlist id
+  for the shorts and live tabs, so membership is not fabricated for them.
 
 ## Development
 
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # currently compiles test targets only; there are no tests
+cargo test       # 70 tests, all offline
 ```
 
-There are no automated tests yet. The areas most worth covering first are
-yt-dlp argument construction, URL/tab normalization, and JSON parsing against
-recorded fixtures.
+The tests are all offline and need neither a database nor a network: they cover
+yt-dlp argument construction, URL and tab normalization, retry classification,
+JSON parsing against recorded payloads, the v3 parsing layer, and config URL
+building. The yt-dlp argument tests exist because a single wrong `--ies` value
+once broke every playlist fetch in the project without any test noticing.
+
+Not yet covered: anything touching PostgreSQL. Upsert behaviour, the search
+function, and the migrations would need a disposable instance in CI.
 
 ## Known limitations
 
