@@ -11,6 +11,7 @@ mod migration;
 mod models;
 mod search;
 mod services;
+mod transcript;
 
 use crate::app::App;
 use crate::app_v3::V3App;
