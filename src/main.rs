@@ -4,6 +4,7 @@ mod categorize;
 mod cli;
 mod config;
 mod constants;
+mod doctor;
 mod duration;
 mod entities;
 mod migration;
@@ -185,6 +186,21 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
     Ok(())
 }
 
+/// Reports whether this install actually works, one layer at a time.
+///
+/// Exits non-zero when something is broken, so it can gate a deploy or a cron
+/// job. A missing API key is a warning, not a failure: the yt-dlp backend does
+/// not need one.
+async fn run_doctor(config: &AppConfig) -> anyhow::Result<()> {
+    let report = crate::doctor::run(config).await;
+    println!("{report}");
+
+    if report.has_failure() {
+        anyhow::bail!("one or more checks failed; see above");
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // 1. Load configuration
@@ -200,6 +216,7 @@ async fn main() -> anyhow::Result<()> {
         cli::Subcommand::Migrate(cmd) => return run_migrate(&config, cmd).await,
         cli::Subcommand::Categorize(cmd) => return run_categorize(&config, cmd).await,
         cli::Subcommand::Search(cmd) => return run_search(&config, cmd).await,
+        cli::Subcommand::Doctor(_) => return run_doctor(&config).await,
         other => Event::from(other),
     };
 

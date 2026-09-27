@@ -40,7 +40,17 @@ pub enum Subcommand {
     Migrate(MigrateCommand),
     Categorize(CategorizeCommand),
     Search(SearchCommand),
+    Doctor(DoctorCommand),
 }
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "doctor")]
+/// Check that this install works, layer by layer.
+///
+/// Braces, not `;`: argh's derive rejects `syn::Fields::Unit` outright, so a
+/// unit struct never gains the `FromArgs`/`SubCommand` impls the enum needs.
+/// An empty named-field struct is the same thing arities-wise and is accepted.
+pub struct DoctorCommand {}
 
 #[derive(FromArgs, PartialEq, Debug)]
 #[argh(subcommand, name = "search")]
@@ -203,9 +213,10 @@ impl From<Subcommand> for Event {
         match sub {
             // Migration and categorize are not harvest events; both are
             // dispatched directly.
-            Subcommand::Migrate(_) | Subcommand::Categorize(_) | Subcommand::Search(_) => {
-                unreachable!("handled before dispatch")
-            }
+            Subcommand::Migrate(_)
+            | Subcommand::Categorize(_)
+            | Subcommand::Search(_)
+            | Subcommand::Doctor(_) => unreachable!("handled before dispatch"),
             Subcommand::Video(cmd) => Event::HarvestVideo {
                 url: cmd.url,
                 output: cmd.output,

@@ -39,9 +39,10 @@ const RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
 ///
 /// A deleted or private video looks the same as a network problem to the
 /// parent process, so the child's own wording is the only signal available.
-const PERMANENT_MARKERS: [&str; 6] = [
+const PERMANENT_MARKERS: [&str; 7] = [
     "this video is unavailable",
     "video unavailable",
+    "video not found",
     "private video",
     "has been removed",
     "does not exist",
@@ -120,6 +121,22 @@ impl YtdlpBackend {
             .map(str::to_owned)
             .collect())
     }
+
+    /// The installed yt-dlp version, for `doctor`.
+    ///
+    /// Reuses `run` so this inherits the same timeout, exit-status check, and
+    /// stderr capture as a real extraction. Proving the binary runs is not the
+    /// same as proving it can still reach YouTube, but a missing or stale
+    /// executable is the failure people actually hit.
+    pub async fn version(&self) -> anyhow::Result<String> {
+        let args = vec!["--version".to_string()];
+        self.run(&args, "--version")
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("yt-dlp --version produced no output"))
+    }
+
     /// Single-shot extraction, used by the retrying `extract_video`.
     async fn extract_video_once(&self, args: &[String], url: &str) -> anyhow::Result<VideoDetail> {
         let line = self
@@ -132,6 +149,89 @@ impl YtdlpBackend {
         serde_json::from_str(&line)
             .with_context(|| format!("could not parse yt-dlp output for {url}"))
     }
+}
+
+/// Argument vectors for each call site.
+///
+/// Extracted as free functions purely so tests can assert them. An earlier
+/// version built these inline, and a single wrong `--ies` value broke every
+/// playlist fetch in the project without any test noticing. `--ies` is
+/// yt-dlp's alias for `--use-extractors`, not `--ignore-errors`: it is an
+/// extractor allowlist, and a value that omits `youtube:tab` silently excludes
+/// the extractor that serves playlist and channel URLs.
+fn video_args(url: &str) -> Vec<String> {
+    vec![
+        // A watch URL is served by `youtube`. Narrowing is correct here, and
+        // is exactly what broke the playlist path when it was copied across.
+        "--ies".into(),
+        "youtube".into(),
+        "--no-playlist".into(),
+        "--dump-json".into(),
+        "--no-warnings".into(),
+        "--no-progress".into(),
+        "--ignore-config".into(),
+        "--skip-download".into(),
+        "--socket-timeout".into(),
+        "30".into(),
+        "--extractor-args".into(),
+        EXTRACTOR_ARGS.into(),
+        url.to_string(),
+    ]
+}
+
+fn channel_args(target_url: &str, limit: u64) -> Vec<String> {
+    vec![
+        "--ies".into(),
+        "youtube:tab,youtube".into(),
+        "--flat-playlist".into(),
+        "--dump-json".into(),
+        "--no-warnings".into(),
+        "--no-progress".into(),
+        "--ignore-config".into(),
+        "--socket-timeout".into(),
+        "30".into(),
+        "--extractor-args".into(),
+        EXTRACTOR_ARGS.into(),
+        format!("--playlist-end={limit}"),
+        target_url.to_string(),
+    ]
+}
+
+fn playlist_args(url: &str) -> Vec<String> {
+    vec![
+        // Playlist URLs are served by `youtube:tab`. Restricting to `youtube`
+        // alone made every playlist fetch fail with "No suitable extractor
+        // found".
+        "--ies".into(),
+        "youtube:tab,youtube".into(),
+        "--flat-playlist".into(),
+        // Parent playlist details alongside child index references in one go.
+        "--dump-single-json".into(),
+        "--no-warnings".into(),
+        "--no-progress".into(),
+        "--ignore-config".into(),
+        "--skip-download".into(),
+        "--socket-timeout".into(),
+        "30".into(),
+        url.to_string(),
+    ]
+}
+
+fn channel_about_args(target_url: &str) -> Vec<String> {
+    vec![
+        "--ies".into(),
+        "youtube:tab,youtube".into(),
+        // Deliberately no --flat-playlist: in flat mode the about tab yields
+        // nothing, and this is the call that carries the metadata.
+        "--dump-single-json".into(),
+        "--no-warnings".into(),
+        "--no-progress".into(),
+        "--ignore-config".into(),
+        "--skip-download".into(),
+        "--socket-timeout".into(),
+        "30".into(),
+        target_url.to_string(),
+    ]
 }
 
 fn normalize_channel_url(url: &str, tab: &str) -> String {
@@ -157,24 +257,7 @@ fn normalize_channel_url(url: &str, tab: &str) -> String {
 impl YoutubeBackend for YtdlpBackend {
     async fn extract_video(&self, url: &str) -> anyhow::Result<VideoDetail> {
         let start_time = Instant::now();
-
-        let args = vec![
-            // A watch URL is served by the `youtube` extractor. A playlist or
-            // channel URL needs `youtube:tab` as well - see extract_channel.
-            "--ies".into(),
-            "youtube".into(),
-            "--no-playlist".into(),
-            "--dump-json".into(),
-            "--no-warnings".into(),
-            "--no-progress".into(),
-            "--ignore-config".into(),
-            "--skip-download".into(),
-            "--socket-timeout".into(),
-            "30".into(),
-            "--extractor-args".into(),
-            EXTRACTOR_ARGS.into(),
-            url.to_string(),
-        ];
+        let args = video_args(url);
 
         let mut last_err = None;
         for attempt in 1..=MAX_ATTEMPTS {
@@ -218,21 +301,7 @@ impl YoutubeBackend for YtdlpBackend {
         let target_url = normalize_channel_url(url, tab);
         eprintln!("[phase1] listing channel: {target_url} (limit={limit})");
 
-        let args = vec![
-            "--ies".into(),
-            "youtube:tab,youtube".into(),
-            "--flat-playlist".into(),
-            "--dump-json".into(),
-            "--no-warnings".into(),
-            "--no-progress".into(),
-            "--ignore-config".into(),
-            "--socket-timeout".into(),
-            "30".into(),
-            "--extractor-args".into(),
-            EXTRACTOR_ARGS.into(),
-            format!("--playlist-end={limit}"),
-            target_url.clone(),
-        ];
+        let args = channel_args(&target_url, limit);
 
         let mut entries = Vec::new();
         for line in self.run(&args, &target_url).await? {
@@ -257,23 +326,7 @@ impl YoutubeBackend for YtdlpBackend {
         let start_time = Instant::now();
         eprintln!("[ytdlp] querying playlist details: {}", url);
 
-        let args = vec![
-            // Playlist URLs are served by `youtube:tab`. Restricting to
-            // `youtube` alone made every playlist fetch fail with
-            // "No suitable extractor found".
-            "--ies".into(),
-            "youtube:tab,youtube".into(),
-            "--flat-playlist".into(),
-            // Parent playlist details alongside child index references in one go
-            "--dump-single-json".into(),
-            "--no-warnings".into(),
-            "--no-progress".into(),
-            "--ignore-config".into(),
-            "--skip-download".into(),
-            "--socket-timeout".into(),
-            "30".into(),
-            url.to_string(),
-        ];
+        let args = playlist_args(url);
 
         let line = self
             .run(&args, url)
@@ -300,20 +353,7 @@ impl YoutubeBackend for YtdlpBackend {
         let target_url = format!("{}/about", url.trim_end_matches('/'));
         eprintln!("[ytdlp] fetching channel metadata: {target_url}");
 
-        let args = vec![
-            "--ies".into(),
-            "youtube:tab,youtube".into(),
-            // Deliberately no --flat-playlist: in flat mode the about tab
-            // yields nothing, and this is what carries the metadata.
-            "--dump-single-json".into(),
-            "--no-warnings".into(),
-            "--no-progress".into(),
-            "--ignore-config".into(),
-            "--skip-download".into(),
-            "--socket-timeout".into(),
-            "30".into(),
-            target_url.clone(),
-        ];
+        let args = channel_about_args(&target_url);
 
         let line = self
             .run(&args, &target_url)
@@ -341,21 +381,7 @@ impl YoutubeBackend for YtdlpBackend {
         let target_url = normalize_channel_url(url, "playlists");
         eprintln!("[ytdlp] listing channel playlists: {target_url} (limit={limit})");
 
-        let args = vec![
-            "--ies".into(),
-            "youtube:tab,youtube".into(),
-            "--flat-playlist".into(),
-            "--dump-json".into(),
-            "--no-warnings".into(),
-            "--no-progress".into(),
-            "--ignore-config".into(),
-            "--socket-timeout".into(),
-            "30".into(),
-            "--extractor-args".into(),
-            EXTRACTOR_ARGS.into(),
-            format!("--playlist-end={limit}"),
-            target_url.clone(),
-        ];
+        let args = channel_args(&target_url, limit);
 
         let mut playlists = Vec::new();
         for line in self.run(&args, &target_url).await? {
@@ -375,3 +401,6 @@ impl YoutubeBackend for YtdlpBackend {
         Ok(playlists)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -93,6 +93,12 @@ impl AppConfig {
     pub fn yt_dlp(&self) -> &Path {
         &self.yt_dlp
     }
+
+    /// Whether an API key is configured, without the error path that
+    /// `require_youtube_api_key` would force a caller to handle.
+    pub fn youtube_api_key_present(&self) -> bool {
+        self.youtube_api_key.is_some()
+    }
 }
 
 fn build_db_url(
