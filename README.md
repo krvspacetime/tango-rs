@@ -34,7 +34,7 @@ does not download media or caption files.
 | **[docs/commands.md](docs/commands.md)** | Every command and flag, what it persists, FTS queries, recipes |
 | **[docs/architecture.md](docs/architecture.md)** | Design, layer boundaries, and the Data API v3 discussion |
 | **[docs/todo.md](docs/todo.md)** | Gap analysis, known bugs, roadmap |
-| **[docs/initial_schema.sql](docs/initial_schema.sql)** | Executable bootstrap schema |
+| **[src/migration/](src/migration/)** | Versioned schema migrations, applied by `tango-rs migrate` |
 
 ## Requirements
 
@@ -58,20 +58,32 @@ CREATE DATABASE tango OWNER tango;
 
 ### 2. Schema
 
-The schema is executable and idempotent. Apply it with
-`ON_ERROR_STOP=1` so failures are not silently ignored:
+The schema is applied by the built-in migrator, not by hand:
 
 ```powershell
-psql "postgresql://tango:replace-this-password@localhost:5432/tango" `
-  -v ON_ERROR_STOP=1 -f docs/initial_schema.sql
+cargo run -- migrate
 ```
 
-This creates six tables plus the indexes that make FTS usable. It creates
-`channels`, `videos`, `playlists`, `playlist_videos`, and the two reserved
-transcript tables.
+```
+[migrate] applying 3 migration(s):
+  - m20260101_000001_create_schema
+  - m20260101_000002_channel_metadata_and_source_tab
+  - m20260101_000003_duration_seconds
+[migrate] done
+```
 
-To rebuild from scratch, drop and recreate the database first — re-applying the
-file will not migrate an existing one.
+This creates six tables plus the indexes that make FTS usable, and records what
+it applied in `seaql_migrations`. Each migration runs in its own transaction,
+and re-running is safe.
+
+Check the state at any time, or revert the most recent migration:
+
+```powershell
+cargo run -- migrate --status
+cargo run -- migrate --down 1
+```
+
+To rebuild from scratch, drop the database and run `migrate` again.
 
 ### 3. yt-dlp
 
@@ -226,8 +238,8 @@ Each run also records which tab every video came from, and stamps
 [summary] channel sync: complete - last_full_sync_at updated
 ```
 
-An **existing database needs a one-time migration** before these columns exist —
-see [docs/setup.md](docs/setup.md#35-upgrading-an-existing-database).
+An **existing database** needs a one-time migration before these columns exist —
+see [docs/setup.md](docs/setup.md#3-database-schema).
 
 ### Harvest a playlist
 
@@ -335,8 +347,8 @@ Beyond the status note at the top:
   `view_count`, and `hidden_subscriber_count` need the v3 backend.
 - **Uploads membership is videos-tab only.** yt-dlp reports the same playlist id
   for the shorts and live tabs, so membership is not fabricated for them.
-- **No migration runner.** The schema is a bootstrap file plus hand-applied SQL
-  in `docs/migrations/`, with no version tracking.
+- **No auto-migration on startup.** Migrations are applied explicitly with
+  `tango-rs migrate`, never when a harvest runs.
 - **`duration_seconds` can differ by a second** depending on which backend last
   wrote a row: yt-dlp's display string truncates where the Data API rounds.
 - **`--ignore-config` is always passed,** so a personal `yt-dlp.conf` is never

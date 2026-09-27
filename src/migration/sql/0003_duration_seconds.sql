@@ -1,11 +1,8 @@
 -- 0003: canonical duration in seconds.
 --
--- For databases created before the two backends disagreed on the wire.
--- `docs/initial_schema.sql` already has duration_seconds, so a fresh install
--- does not need this file.
---
---   psql "postgresql://USER:PASS@localhost:5432/DB" -v ON_ERROR_STOP=1 \
---        -f docs/migrations/0003_duration_seconds.sql
+-- Replaces the ambiguous `duration` text column with `duration_seconds
+-- integer`. Embedded into src/migration/m20260101_000003_duration_seconds.rs
+-- and applied by `tango-rs migrate`.
 --
 -- The Data API returns ISO 8601 ("PT4M13S") and yt-dlp returns a display
 -- string ("4:13"). Both ended up in one text column, which made the values
@@ -38,6 +35,13 @@ DECLARE
 BEGIN
   -- Re-running after a successful migration would otherwise fail, because the
   -- column being migrated is dropped at the end of this script.
+  --
+  -- The loop below uses EXECUTE rather than a static query on purpose. The
+  -- guard already returns early once the column is gone, but a static
+  -- reference to `duration` is resolved while the block is being prepared -
+  -- before the guard can stop it - so a database that has already run this
+  -- migration fails on the reference instead of skipping it. EXECUTE defers
+  -- planning to the moment the statement actually runs.
   IF NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'videos'
@@ -46,9 +50,9 @@ BEGIN
     RETURN;
   END IF;
 
-  FOR row IN
-    SELECT id, duration FROM public.videos
-    WHERE duration_seconds IS NULL AND duration IS NOT NULL
+  FOR row IN EXECUTE
+    'SELECT id, duration FROM public.videos
+      WHERE duration_seconds IS NULL AND duration IS NOT NULL'
   LOOP
     computed := NULL;
     hours_part := 0;

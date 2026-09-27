@@ -25,8 +25,8 @@ end to end.** This document is the honest distance from that goal.
 | FTS queryable from the app | **No search command exists** |
 | Data API v3 channel harvest | **Works** — ~60 videos in 3s, fills every channel statistic |
 | Automatic yt-dlp fallback on quota exhaustion | **No** — reported, not acted on |
-| Schema bootstrap from repo | **Works** — executable, idempotent, documented |
-| Migrations | Hand-applied SQL, no runner |
+| Schema bootstrap from repo | **Works** — versioned migrations, `tango-rs migrate` |
+| Migrations | **Versioned and reversible**, applied explicitly |
 | Automated tests | 31, over the v3 parsing layer |
 
 The project now harvests a channel through either backend, records which tab
@@ -49,9 +49,9 @@ ISO components that would not fit in a second count are calendar ones
 `src/duration.rs` owns the parsing and rejects anything unrepresentable rather
 than guessing. Fractions are truncated, not rounded.
 
-Apply `docs/migrations/0003_duration_seconds.sql` to an existing database. It
-backfills from either stored format, leaves anything unrecognised as `NULL`
-rather than guessing, and is safe to re-run.
+- `docs/initial_schema.sql` and the hand-applied scripts in `docs/migrations/`
+  have been replaced by versioned migrations in `src/migration/`, applied with
+  `tango-rs migrate`.
 
 One residual difference is inherent to the sources: for the same video, yt-dlp's
 display string truncates where the Data API rounds, so a video can differ by
@@ -67,9 +67,9 @@ Recorded so this is not re-litigated, and so regressions are noticed.
 - `channel` with `--limit N` on the `videos` tab works end to end.
 - The generated `fts` columns are correct and searchable. `ts_rank` with
   `websearch_to_tsquery` returns sensible results over title and description.
-- `docs/initial_schema.sql` **does** apply cleanly in the order written, and is
-  now idempotent. The previous "not meant to be run" warning was wrong and has
-  been removed; the required indexes have been added.
+- The schema applies cleanly and is now versioned. It began as
+  `docs/initial_schema.sql`, which carried a "not meant to be run" warning; that
+  warning was wrong and has been superseded by `tango-rs migrate`.
 
 ## Blockers
 
@@ -277,13 +277,17 @@ The untested areas are exactly where the bugs are:
 A recorded-fixture test of the yt-dlp command lines is the highest-value test
 in the project, and it is cheap.
 
-### 16. No migrations or schema versioning
+### 16. ~~No migrations or schema versioning~~ — resolved
 
-`docs/initial_schema.sql` is the only schema artifact, now executable and
-idempotent. There is no version tracking, so there is no way to tell whether a
-database is current, and no way to evolve the schema for an existing install.
-`docs/todo.md` item: a `doctor`/`health` command that reports the schema shape
-would paper over this until real migrations exist.
+Replaced by versioned migrations in `src/migration/`, applied with
+`tango-rs migrate` and recorded in `seaql_migrations`. `--status` reports what
+a database has and what it is missing; `--down` reverts. A database built by
+hand from the old SQL file is adopted rather than rejected.
+
+What is still missing is a `doctor` command: one call that validates the
+yt-dlp executable, the API key, the database connection, and the schema
+version together, so "is this install healthy" is a single question rather
+than four.
 
 ### 17. Build warnings and dead code
 

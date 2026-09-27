@@ -1,24 +1,17 @@
--- tango-rs bootstrap schema.
+-- 0001: the initial schema.
 --
--- This file IS executable and applies cleanly in the order shown. It is the
--- canonical shape that the SeaORM entities in src/entities/ expect.
+-- Historical, not current. What 0002 adds (channels.description,
+-- videos.source_tab) and what 0003 adds (videos.duration_seconds, replacing
+-- videos.duration) are deliberately absent, so that replaying the sequence
+-- reproduces the real order of change against an existing database as well as
+-- a fresh one.
 --
--- Usage:
---   psql "postgresql://USER:PASS@localhost:5432/DB" -v ON_ERROR_STOP=1 -f docs/initial_schema.sql
---
--- Re-running is safe (all statements are IF NOT EXISTS), but it will NOT
--- migrate an existing database. For a clean rebuild, drop the database first
--- (see docs/setup.md).
---
--- The `fts` columns are GENERATED ... STORED tsvectors, so PostgreSQL keeps
--- them in sync on every INSERT/UPDATE automatically. tango-rs never writes
--- them directly; it only queries them. See docs/commands.md for the SQL to
--- run.
+-- Embedded into src/migration/m20260101_000001_create_schema.rs and applied by
+-- `tango-rs migrate`. To change the schema, add a migration - do not edit this.
 
 CREATE TABLE IF NOT EXISTS public.channels (
   id text NOT NULL,
   handle text,
-  description text,
   uploads_playlist_id text,
   title text,
   thumbnail_url text,
@@ -42,12 +35,7 @@ CREATE TABLE IF NOT EXISTS public.videos (
   published_at timestamp with time zone NOT NULL,
   thumbnail_url text NOT NULL,
   thumbnails jsonb,
-  -- Duration in whole seconds, the canonical form.
-  --
-  -- The two backends disagree on the wire: the Data API returns ISO 8601
-  -- ("PT4M13S") and yt-dlp returns a display string ("4:13"). Both reduce to
-  -- seconds without loss, so seconds is what is stored. See src/duration.rs.
-  duration_seconds integer,
+  duration text,
   tags jsonb,
   category_id text,
   view_count bigint,
@@ -55,15 +43,9 @@ CREATE TABLE IF NOT EXISTS public.videos (
   comment_count bigint,
   default_language text,
   live_broadcast_content text,
-  -- Which channel tab this video was harvested from: videos, shorts, or live.
-  -- NULL when the video came from a playlist or a direct URL, where no single
-  -- tab is meaningful. A Short belongs to 'shorts' and a normal upload to
-  -- 'videos'; a later harvest from a different tab overwrites the value.
-  source_tab text,
   stats_refreshed_at timestamp with time zone,
   created_at timestamp with time zone NOT NULL,
   updated_at timestamp with time zone NOT NULL,
-  -- Changed to GENERATED ALWAYS AS (...) STORED
   fts tsvector GENERATED ALWAYS AS (setweight(to_tsvector('english'::regconfig, COALESCE(title, ''::text)), 'A'::"char") || setweight(to_tsvector('english'::regconfig, COALESCE(description, ''::text)), 'B'::"char")) STORED,
   transcript_status text NOT NULL DEFAULT 'pending'::text,
   CONSTRAINT videos_pkey PRIMARY KEY (id),
@@ -81,7 +63,6 @@ CREATE TABLE IF NOT EXISTS public.playlists (
   privacy_status text,
   created_at timestamp with time zone NOT NULL,
   updated_at timestamp with time zone NOT NULL,
-  -- Changed to GENERATED ALWAYS AS (...) STORED
   fts tsvector GENERATED ALWAYS AS (setweight(to_tsvector('english'::regconfig, COALESCE(title, ''::text)), 'A'::"char") || setweight(to_tsvector('english'::regconfig, COALESCE(description, ''::text)), 'B'::"char")) STORED,
   CONSTRAINT playlists_pkey PRIMARY KEY (id),
   CONSTRAINT playlists_channel_id_fkey FOREIGN KEY (channel_id) REFERENCES public.channels(id)
@@ -130,10 +111,6 @@ CREATE INDEX IF NOT EXISTS playlists_fts_idx
 --   WHERE channel_id = $1 ORDER BY published_at DESC
 CREATE INDEX IF NOT EXISTS videos_channel_published_idx
   ON public.videos (channel_id, published_at DESC);
-CREATE INDEX IF NOT EXISTS videos_duration_idx
-  ON public.videos (duration_seconds) WHERE duration_seconds IS NOT NULL;
-CREATE INDEX IF NOT EXISTS videos_source_tab_idx
-  ON public.videos (source_tab) WHERE source_tab IS NOT NULL;
 CREATE INDEX IF NOT EXISTS playlists_channel_idx
   ON public.playlists (channel_id);
 

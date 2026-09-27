@@ -24,7 +24,7 @@ Every yt-dlp invocation also passes `--ies`, which is yt-dlp's alias for `--use-
 
 `src/services/db.rs` is the persistence adapter. SeaORM entities in `src/entities/` map to `channels`, `videos`, `playlists`, and `playlist_videos`. The service creates channel stubs to satisfy foreign keys and uses PostgreSQL conflict clauses to upsert videos and playlists; playlist membership is keyed by `(playlist_id, video_id)`.
 
-The schema models a channel owning videos and playlists, with a join table for ordered playlist membership. It also reserves transcript tables and generated full-text-search vectors. The `fts` columns on `videos` and `playlists` are `GENERATED ALWAYS AS ... STORED` tsvectors, so PostgreSQL maintains them on every write and the application never queries or updates them — tango-rs currently has no code path that reads `fts`, and the transcript tables are never written to. `docs/initial_schema.sql` is executable and applies cleanly; it also creates the GIN indexes the `fts` columns need to be usable at scale.
+The schema models a channel owning videos and playlists, with a join table for ordered playlist membership. It also reserves transcript tables and generated full-text-search vectors. The `fts` columns on `videos` and `playlists` are `GENERATED ALWAYS AS ... STORED` tsvectors, so PostgreSQL maintains them on every write and the application never queries or updates them — tango-rs currently has no code path that reads `fts`, and the transcript tables are never written to. The schema itself lives in `src/migration/` and is applied by `tango-rs migrate`, which also creates the GIN indexes the `fts` columns need to be usable at scale.
 
 ## What is solid so far
 
@@ -37,7 +37,7 @@ The schema models a channel owning videos and playlists, with a join table for o
 
 ## Present limitations and risks
 
-- **No migrations:** `docs/initial_schema.sql` is the only schema artifact. It is now executable and idempotent, and is applied manually, but there is no version tracking, so nothing can detect or repair a drifted database.
+- **Migrations are explicit.** Applied by `tango-rs migrate`, versioned in `seaql_migrations`, and reversible. Nothing runs them implicitly, so a schema change is a deliberate act rather than a side effect of harvesting.
 - **Playlist harvesting is broken:** `extract_playlist_metadata` restricts yt-dlp to the `youtube` extractor, but playlist URLs require `youtube:tab`. Every `playlist` invocation and every `channel --collect-playlists` run fails.
 - **No automated test coverage:** subprocess parsing, URL normalization, database upserts, and CLI behavior are untested.
 - **The app always requires PostgreSQL:** there is no JSON-only mode or connection health command, even for a simple metadata fetch.
@@ -53,7 +53,7 @@ The prioritized, verified version of this list is in [todo.md](todo.md), which
 reorders it by effort against the "harvest a whole channel with FTS" goal. In
 brief:
 
-1. Add versioned SeaORM migrations and a documented `migrate` command or startup migration policy. The migrations should create the generated FTS columns, indexes, foreign keys, and transcript tables exactly as expected by the entities.
+1. ~~Add versioned SeaORM migrations and a documented `migrate` command.~~ **Done.** `tango-rs migrate` applies a versioned sequence recorded in `seaql_migrations`, with `--status` and `--down`. Nothing applies it implicitly.
 2. Add a `doctor`/`health` CLI command that validates the yt-dlp executable, PostgreSQL connection, schema version, and required tables without harvesting content.
 3. Make failures observable and script-safe: return non-zero exit status for requested extraction failures and for any database action that failed; report a per-run summary.
 4. Define output contracts. Give every operation a unique output path, decide whether playlist/channel parent metadata belongs in JSON, and avoid hidden temporary files.

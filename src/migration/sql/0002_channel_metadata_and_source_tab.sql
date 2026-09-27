@@ -46,17 +46,42 @@ ALTER TABLE public.videos
 -- The minute field is deliberately anchored to a single digit. Without it
 -- "10:00" matches the same shape as "0:45" and a ten-minute video would be
 -- labelled a Short.
+--
+-- This infers from `duration`, which 0003 replaces. So the reference is built
+-- dynamically and skipped when the column is already gone: a database that
+-- had 0003 applied by hand before adopting the migrator would otherwise fail
+-- here on a column that no longer exists. The backfill is an inference from
+-- data we already have, so losing it costs nothing - the next harvest sets
+-- source_tab from the tab it actually came from, which is better than an
+-- inference in any case.
 
-UPDATE public.videos
-SET source_tab = CASE
-  WHEN live_broadcast_content = 'live' THEN 'live'
-  WHEN duration ~ '^[0-9]:[0-9]{2}$'
-   AND split_part(duration, ':', 1)::int * 60
-     + split_part(duration, ':', 2)::int <= 60
-    THEN 'shorts'
-  ELSE 'videos'
-END
-WHERE source_tab IS NULL;
+DO $$
+DECLARE
+  has_duration BOOLEAN;
+BEGIN
+  SELECT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'videos'
+      AND column_name = 'duration'
+  ) INTO has_duration;
+
+  IF NOT has_duration THEN
+    RETURN;
+  END IF;
+
+  EXECUTE $sql$
+    UPDATE public.videos
+    SET source_tab = CASE
+      WHEN live_broadcast_content = 'live' THEN 'live'
+      WHEN duration ~ '^[0-9]:[0-9]{2}$'
+       AND split_part(duration, ':', 1)::int * 60
+         + split_part(duration, ':', 2)::int <= 60
+        THEN 'shorts'
+      ELSE 'videos'
+    END
+    WHERE source_tab IS NULL
+  $sql$;
+END $$;
 
 CREATE INDEX IF NOT EXISTS videos_source_tab_idx
   ON public.videos (source_tab) WHERE source_tab IS NOT NULL;

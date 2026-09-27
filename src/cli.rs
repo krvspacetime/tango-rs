@@ -37,6 +37,22 @@ pub enum Subcommand {
     Video(VideoCommand),
     Playlist(PlaylistCommand),
     Channel(ChannelCommand),
+    Migrate(MigrateCommand),
+}
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "migrate")]
+/// Apply, inspect, or revert database schema migrations.
+pub struct MigrateCommand {
+    #[argh(switch)]
+    /// list every migration this build knows about, and which are applied.
+    /// touches the database read-only, so it is safe to run first.
+    pub status: bool,
+
+    #[argh(option, default = "0")]
+    /// revert this many of the most recent migrations, in reverse order.
+    /// only meaningful on a database you are willing to change.
+    pub down: u32,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -135,6 +151,8 @@ pub struct ChannelCommand {
 impl From<Subcommand> for Event {
     fn from(sub: Subcommand) -> Self {
         match sub {
+            // Migration is not a harvest event; it is handled before dispatch.
+            Subcommand::Migrate(_) => unreachable!("migrate is dispatched directly"),
             Subcommand::Video(cmd) => Event::HarvestVideo {
                 url: cmd.url,
                 output: cmd.output,

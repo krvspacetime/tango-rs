@@ -104,40 +104,62 @@ what you chose: those exact values go into `.env` in the next-but-one step.
 
 ## 3. Database schema
 
-The canonical schema is [`docs/initial_schema.sql`](initial_schema.sql). It is
-executable and applies cleanly in the order written.
+The schema is applied by the built-in migrator, not by hand. Migrations live in
+`src/migration/` and are versioned, so you can always ask what a database has
+and what it is missing.
 
-### 3.1 Create a fresh database (recommended)
+### 3.1 Create a fresh database
 
 ```powershell
 psql "postgresql://tango:replace-this-password@localhost:5432/postgres" `
   -c "CREATE DATABASE tango;"
 ```
 
-### 3.2 Apply the schema
+### 3.2 Apply the migrations
 
 ```powershell
-psql "postgresql://tango:replace-this-password@localhost:5432/tango" `
-  -v ON_ERROR_STOP=1 `
-  -f docs/initial_schema.sql
+cargo run -- migrate
 ```
 
-`-v ON_ERROR_STOP=1` matters: without it `psql` can exit 0 after a failed
-statement, and you will believe the schema applied when it did not.
+```
+[migrate] applying 3 migration(s):
+  - m20260101_000001_create_schema
+  - m20260101_000002_channel_metadata_and_source_tab
+  - m20260101_000003_duration_seconds
+[migrate] done
+```
 
-Every statement is `IF NOT EXISTS`, so re-running is safe. It will **not**
-migrate an existing database, and it will not repair a drifted one.
+Each migration runs in its own transaction on PostgreSQL, so a failure leaves
+the database as it was rather than half migrated. Re-running is safe: applied
+migrations are recorded in `seaql_migrations` and skipped.
 
-### 3.3 Confirm the schema landed
+### 3.3 Check the state
+
+```powershell
+cargo run -- migrate --status
+```
+
+```
+ applied  m20260101_000001_create_schema
+ applied  m20260101_000002_channel_metadata_and_source_tab
+ applied  m20260101_000003_duration_seconds
+
+schema is up to date
+```
+
+`--status` only reads, so it is safe to run before anything else.
+
+### 3.4 Confirm the schema landed
 
 ```powershell
 psql "postgresql://tango:replace-this-password@localhost:5432/tango" -c "\dt"
 ```
 
-Expect six tables:
+Expect six tables plus `seaql_migrations`:
 
 ```text
-channels, playlist_videos, playlists, video_transcript_documents, video_transcripts, videos
+channels, playlist_videos, playlists, video_transcript_documents,
+video_transcripts, videos, seaql_migrations
 ```
 
 Confirm the full-text-search columns and indexes exist:
@@ -154,62 +176,43 @@ The first query must return rows for `videos` and `playlists` with data type
 `tsvector`. The second must include `videos_fts_idx` and `playlists_fts_idx` —
 the GIN indexes are what keep `fts @@ tsquery` fast.
 
-### 3.4 Clean rebuild
+### 3.5 Reverting
 
-To start completely fresh, drop and recreate rather than re-applying:
+```powershell
+cargo run -- migrate --down 1
+```
+
+Reverts the most recent migration. tango-rs refuses if any migration is still
+pending, or if you ask for more steps than the build knows about — reverting
+the wrong number against a partly-migrated database produces a schema that
+matches no version of the code.
+
+### 3.6 Clean rebuild
 
 ```powershell
 psql "postgresql://tango:replace-this-password@localhost:5432/postgres" `
   -c "DROP DATABASE IF EXISTS tango;" `
   -c "CREATE DATABASE tango OWNER tango;"
+cargo run -- migrate
 ```
 
 Close any other sessions connected to the database first, or the `DROP` will
 fail.
 
-### 3.5 Upgrading an existing database
+### 3.7 Existing databases
 
-If you created the database before channel metadata and harvest-tab tracking
-were added, apply the incremental migration. Without it, harvest runs fail with
-`column "source_tab" of relation "videos" does not exist`.
+Running `migrate` against a database that was built by hand from the old
+`docs/initial_schema.sql` adopts it: the existing tables satisfy the
+`IF NOT EXISTS` guards, so every migration is recorded as applied and no data is
+touched.
 
-```powershell
-psql "postgresql://tango:replace-this-password@localhost:5432/tango" `
-  -v ON_ERROR_STOP=1 `
-  -f docs/migrations/0002_channel_metadata_and_source_tab.sql
-```
+### 3.8 Changing the schema
 
-It is safe to re-run, and it backfills `source_tab` for existing rows from data
-already stored. The backfill is an inference: a video of 60 seconds or less is
-labelled `shorts`, anything flagged as a live broadcast is labelled `live`, and
-everything else `videos`. A later harvest overwrites it with the real tab.
-
-`last_full_sync_at` is deliberately left `NULL` by the migration. It means "this
-channel is known to be completely harvested", which is not true of any database
-that was harvested with a `--limit`: a truncated run and a complete one are
-indistinguishable after the fact. The next complete run sets it.
-
-### 3.6 Upgrading an existing database further
-
-Apply the incremental migrations in order after `0002`:
-
-```powershell
-psql "postgresql://tango:replace-this-password@localhost:5432/tango" `
-  -v ON_ERROR_STOP=1 -f docs/migrations/0003_duration_seconds.sql
-```
-
-`0003` replaces the ambiguous `duration` text column with
-`duration_seconds integer`. It backfills from either format already stored -
-ISO 8601 from the Data API or a display string from yt-dlp - leaves anything
-unrecognised as `NULL` rather than guessing, and drops the old column. Safe to
-re-run.
-
-### 3.7 About migrations
-
-There is no migration runner and no schema versioning. `docs/initial_schema.sql`
-plus the scripts in `docs/migrations/` are the whole story. If you change the
-schema, you are on your own for migrating existing databases — see item 8 in
-[todo.md](todo.md).
+Add a migration under `src/migration/`, with its SQL in `src/migration/sql/`.
+Never edit an applied migration — every database that has already run it would
+diverge. Migrations are historical: `m20260101_000001_create_schema` does not
+contain the columns that 0002 and 0003 add, so the sequence reproduces the real
+order of change.
 
 ## 4. yt-dlp
 
@@ -503,8 +506,7 @@ is a multi-hour run.
 ```powershell
 psql "postgresql://tango:replace-this-password@localhost:5432/postgres" `
   -c "DROP DATABASE IF EXISTS tango;" -c "CREATE DATABASE tango OWNER tango;"
-psql "postgresql://tango:replace-this-password@localhost:5432/tango" `
-  -v ON_ERROR_STOP=1 -f docs/initial_schema.sql
+cargo run -- migrate
 ```
 
 **Count what has been harvested:**

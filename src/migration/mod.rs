@@ -1,0 +1,63 @@
+//! Schema migrations.
+//!
+//! Each migration embeds its SQL from `sql/` at compile time, so there is one
+//! copy of every statement and the migrations are the only source of truth for
+//! the schema. `docs/initial_schema.sql` was that file; it is gone now that
+//! `tango-rs migrate` applies a real, versioned sequence.
+//!
+//! On PostgreSQL each migration runs inside its own transaction, so a failure
+//! part-way through leaves the database as it was rather than half migrated.
+//!
+//! Migrations are historical. `m20260101_000001_create_schema` deliberately does
+//! not contain the columns added by 0002 and 0003, so that replaying the
+//! sequence against an existing database reproduces the real order of change.
+
+use sea_orm_migration::prelude::*;
+
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![
+            Box::new(m20260101_000001_create_schema::Migration),
+            Box::new(m20260101_000002_channel_metadata_and_source_tab::Migration),
+            Box::new(m20260101_000003_duration_seconds::Migration),
+        ]
+    }
+}
+
+/// Applies every pending migration.
+pub async fn up(db: &sea_orm::DatabaseConnection) -> Result<(), DbErr> {
+    <Migrator as MigratorTrait>::up(db, None).await
+}
+
+/// Reverts the most recent `steps` migrations.
+///
+/// Exists so `down` can be tested rather than assumed. Every migration here
+/// has a real reverse, which is the property that makes a bad migration
+/// recoverable instead of requiring a dropped database.
+pub async fn down(db: &sea_orm::DatabaseConnection, steps: u32) -> Result<(), DbErr> {
+    <Migrator as MigratorTrait>::down(db, Some(steps)).await
+}
+
+/// Everything this binary knows how to apply, oldest first.
+pub fn all() -> Vec<String> {
+    Migrator::migrations()
+        .iter()
+        .map(|m| m.name().to_string())
+        .collect()
+}
+
+/// Migrations defined here that have not been applied.
+pub async fn pending(db: &sea_orm::DatabaseConnection) -> Result<Vec<String>, DbErr> {
+    Ok(Migrator::get_pending_migrations(db)
+        .await?
+        .into_iter()
+        .map(|m| m.name().to_string())
+        .collect())
+}
+
+pub mod m20260101_000001_create_schema;
+pub mod m20260101_000002_channel_metadata_and_source_tab;
+pub mod m20260101_000003_duration_seconds;
