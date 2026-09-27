@@ -4,3 +4,4 @@ yt-dlp.exe
 # Harvest snapshots. Opt-in via --output; bare filenames land in ./out.
 /out
 # Project documentation is tracked.
+mayhem/

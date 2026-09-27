@@ -9,6 +9,7 @@ use crate::entities::playlist;
 use crate::entities::playlist_video;
 use crate::entities::video;
 use crate::models::youtube::{ChannelAbout, PlaylistDetail, VideoRecord};
+use crate::models::youtube_v3::{ChannelDetails, PlaylistMemberRow, PlaylistRow, VideoRow};
 
 pub struct DbService {
     db_conn: DatabaseConnection,
@@ -319,6 +320,193 @@ impl DbService {
             Err(DbErr::RecordNotInserted) => Ok(()),
             Err(e) => Err(anyhow::anyhow!(e)),
         }
+    }
+
+    /// Upserts a channel resolved through the Data API.
+    ///
+    /// Unlike the yt-dlp metadata path this fills every statistic column,
+    /// because the API is the only source for `video_count`, `view_count`, and
+    /// `hidden_subscriber_count`.
+    pub async fn save_channel_v3(&self, details: &ChannelDetails) -> anyhow::Result<()> {
+        let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+        let thumbnails_json = serde_json::to_value(&details.thumbnails).ok();
+
+        let model = channel::ActiveModel {
+            id: Set(details.id.clone()),
+            handle: Set(details.handle.clone()),
+            description: Set(details.description.clone()),
+            uploads_playlist_id: Set(Some(details.uploads_playlist_id.clone())),
+            title: Set(Some(details.title.clone())),
+            thumbnail_url: Set(Some(details.thumbnail_url.clone())),
+            thumbnails: Set(thumbnails_json),
+            subscriber_count: Set(details.subscriber_count),
+            video_count: Set(details.video_count),
+            view_count: Set(details.view_count),
+            hidden_subscriber_count: Set(details.hidden_subscriber_count),
+            stats_refreshed_at: Set(details.stats_refreshed_at),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+
+        channel::Entity::insert(model)
+            .on_conflict(
+                sea_orm::sea_query::OnConflict::column(channel::Column::Id)
+                    .update_columns([
+                        channel::Column::Handle,
+                        channel::Column::Description,
+                        channel::Column::UploadsPlaylistId,
+                        channel::Column::Title,
+                        channel::Column::ThumbnailUrl,
+                        channel::Column::Thumbnails,
+                        channel::Column::SubscriberCount,
+                        channel::Column::VideoCount,
+                        channel::Column::ViewCount,
+                        channel::Column::HiddenSubscriberCount,
+                        channel::Column::StatsRefreshedAt,
+                        channel::Column::UpdatedAt,
+                    ])
+                    .to_owned(),
+            )
+            .exec(&self.db_conn)
+            .await?;
+
+        Ok(())
+    }
+
+    /// Upserts videos produced by the Data API backend.
+    ///
+    /// `source_tab` is intentionally excluded from the conflict update: the
+    /// API cannot determine it, and writing NULL here would erase a value a
+    /// yt-dlp harvest had already established.
+    pub async fn save_videos_v3(&self, rows: Vec<VideoRow>) -> anyhow::Result<()> {
+        for row in rows {
+            let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+            let model = video::ActiveModel {
+                id: Set(row.id),
+                channel_id: Set(row.channel_id),
+                title: Set(row.title),
+                description: Set(row.description),
+                published_at: Set(row.published_at),
+                thumbnail_url: Set(row.thumbnail_url),
+                thumbnails: Set(row.thumbnails),
+                duration: Set(row.duration),
+                tags: Set(row.tags),
+                category_id: Set(row.category_id),
+                view_count: Set(row.view_count),
+                like_count: Set(row.like_count),
+                comment_count: Set(row.comment_count),
+                default_language: Set(row.default_language),
+                live_broadcast_content: Set(row.live_broadcast_content),
+                source_tab: sea_orm::ActiveValue::NotSet,
+                stats_refreshed_at: Set(Some(now)),
+                created_at: Set(now),
+                updated_at: Set(now),
+                transcript_status: Set("pending".to_string()),
+            };
+
+            video::Entity::insert(model)
+                .on_conflict(
+                    sea_orm::sea_query::OnConflict::column(video::Column::Id)
+                        .update_columns([
+                            video::Column::ChannelId,
+                            video::Column::Title,
+                            video::Column::Description,
+                            video::Column::PublishedAt,
+                            video::Column::ThumbnailUrl,
+                            video::Column::Thumbnails,
+                            video::Column::Duration,
+                            video::Column::Tags,
+                            video::Column::CategoryId,
+                            video::Column::ViewCount,
+                            video::Column::LikeCount,
+                            video::Column::CommentCount,
+                            video::Column::DefaultLanguage,
+                            video::Column::LiveBroadcastContent,
+                            video::Column::StatsRefreshedAt,
+                            video::Column::UpdatedAt,
+                        ])
+                        .to_owned(),
+                )
+                .exec(&self.db_conn)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn save_playlists_v3(&self, rows: Vec<PlaylistRow>) -> anyhow::Result<()> {
+        for row in rows {
+            let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+            let model = playlist::ActiveModel {
+                id: Set(row.id),
+                channel_id: Set(row.channel_id),
+                title: Set(row.title),
+                description: Set(row.description),
+                published_at: Set(row.published_at),
+                thumbnail_url: Set(row.thumbnail_url),
+                thumbnails: Set(row.thumbnails),
+                item_count: Set(row.item_count),
+                privacy_status: Set(row.privacy_status),
+                created_at: Set(now),
+                updated_at: Set(now),
+            };
+
+            playlist::Entity::insert(model)
+                .on_conflict(
+                    sea_orm::sea_query::OnConflict::column(playlist::Column::Id)
+                        .update_columns([
+                            playlist::Column::ChannelId,
+                            playlist::Column::Title,
+                            playlist::Column::Description,
+                            playlist::Column::PublishedAt,
+                            playlist::Column::ThumbnailUrl,
+                            playlist::Column::Thumbnails,
+                            playlist::Column::ItemCount,
+                            playlist::Column::PrivacyStatus,
+                            playlist::Column::UpdatedAt,
+                        ])
+                        .to_owned(),
+                )
+                .exec(&self.db_conn)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn save_playlist_members_v3(
+        &self,
+        members: Vec<PlaylistMemberRow>,
+    ) -> anyhow::Result<()> {
+        for member in members {
+            let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+            let model = playlist_video::ActiveModel {
+                playlist_id: Set(member.playlist_id),
+                video_id: Set(member.video_id),
+                position: Set(member.position),
+                playlist_item_id: Set(member.playlist_item_id),
+                added_at: Set(member.added_at),
+                created_at: Set(now),
+                updated_at: Set(now),
+            };
+
+            playlist_video::Entity::insert(model)
+                .on_conflict(
+                    sea_orm::sea_query::OnConflict::columns([
+                        playlist_video::Column::PlaylistId,
+                        playlist_video::Column::VideoId,
+                    ])
+                    .update_columns([
+                        playlist_video::Column::Position,
+                        playlist_video::Column::PlaylistItemId,
+                        playlist_video::Column::AddedAt,
+                        playlist_video::Column::UpdatedAt,
+                    ])
+                    .to_owned(),
+                )
+                .exec(&self.db_conn)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Ensures a parent channel stub exists to satisfy Foreign-Key constraints

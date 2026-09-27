@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub struct AppConfig {
     db_url: String,
     yt_dlp: PathBuf,
+    youtube_api_key: Option<String>,
 }
 
 impl AppConfig {
@@ -46,6 +47,23 @@ impl AppConfig {
         Ok(Self {
             db_url,
             yt_dlp: resolve_ytdlp().unwrap_or_else(|_| PathBuf::from(DEFAULT_YTDLP)),
+            youtube_api_key: std::env::var("YOUTUBE_API_KEY")
+                .ok()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty()),
+        })
+    }
+
+    /// The Data API v3 key, or a message saying how to set one.
+    ///
+    /// Called only when the v3 backend is selected, so a yt-dlp-only setup
+    /// never needs a key.
+    pub fn require_youtube_api_key(&self) -> anyhow::Result<&str> {
+        self.youtube_api_key.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "--backend v3 needs a YouTube Data API key. Set YOUTUBE_API_KEY in .env, \
+                 or use --backend ytdlp."
+            )
         })
     }
 
