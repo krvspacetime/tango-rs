@@ -30,6 +30,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_000008_subtitle_availability_and_transcript_source::Migration),
             Box::new(m20260101_000009_captions_available::Migration),
             Box::new(m20260101_0010_availability_track_urls::Migration),
+            Box::new(m20260101_0011_search_transcripts::Migration),
         ]
     }
 }
@@ -75,3 +76,4 @@ pub mod m20260101_000007_transcript_schema_reconciliation;
 pub mod m20260101_000008_subtitle_availability_and_transcript_source;
 pub mod m20260101_000009_captions_available;
 pub mod m20260101_0010_availability_track_urls;
+pub mod m20260101_0011_search_transcripts;

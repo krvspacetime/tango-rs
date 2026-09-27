@@ -135,6 +135,7 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
         channel_id: cmd.channel.clone(),
         text_config: cmd.lang.clone(),
         include_fuzzy: !cmd.no_fuzzy,
+        include_transcripts: !cmd.no_transcripts,
     };
     let hits = crate::search::search(&db, &query).await?;
 
@@ -161,6 +162,7 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
                     "matched_by": hit.matched_by,
                     "snippet": hit.snippet,
                     "reference": hit.reference(),
+                    "start_ms": hit.start_ms,
                 })
             })
             .collect();
@@ -178,6 +180,17 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
         );
         if hit.snippet != hit.title {
             println!("                 {}", hit.snippet);
+        }
+        // The moment, not just the video. Printing it separately keeps the
+        // title line the same width for every row, so a scan down the output
+        // is still possible.
+        if let Some(ms) = hit.start_ms {
+            println!(
+                "                 at {:02}:{:02}  {}",
+                ms / 60_000,
+                (ms / 1_000) % 60,
+                hit.reference()
+            );
         }
         if let Some(published) = hit.published_at {
             println!("                 {}  {}", published.date_naive(), hit.id);

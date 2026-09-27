@@ -224,8 +224,11 @@ cargo run -- search "spider web"
 cargo run -- search "quantum computr" --no-fuzzy    # full-text only
 ```
 
-Searches everything harvested, videos and playlists together, from the
-database. Full-text hits always rank above fuzzy title matches. See
+Searches everything harvested — videos, playlists, and transcripts — from the
+database. Full-text title hits rank above fuzzy title matches, which rank above
+transcript hits: a title match says a video is *about* X, a transcript match
+only that X was said somewhere in it. Transcript results carry a seek position,
+so they link straight to the moment. See
 [docs/commands.md](docs/commands.md#search).
 
 ## Diagnose an install
@@ -342,8 +345,9 @@ Works. Note that without `--collect-videos` no video records exist, so
 
 ### Search
 
-Searches everything harvested, videos and playlists together, from the
-database. Full-text hits always rank above fuzzy title matches.
+Searches everything harvested — videos, playlists, and transcripts — from the
+database. Full-text title hits rank above fuzzy title matches, which rank above
+transcript hits.
 
 ```powershell
 cargo run -- search "spider web"
@@ -408,7 +412,7 @@ Two caveats on data fidelity, both current behaviour rather than misconfiguratio
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # 160 tests, all offline
+cargo test       # 163 tests, all offline
 ```
 
 The tests are all offline and need neither a database nor a network: they cover

@@ -126,6 +126,11 @@ pub struct SearchCommand {
     pub no_fuzzy: bool,
 
     #[argh(switch)]
+    /// skip transcripts. on by default: transcript matches are real full-text
+    /// and are precise, so they are not affected by --no-fuzzy.
+    pub no_transcripts: bool,
+
+    #[argh(switch)]
     /// print raw json instead of a readable summary.
     pub json: bool,
 }

@@ -22,10 +22,20 @@ pub struct SearchHit {
     /// `video` or `playlist`.
     pub source: String,
     pub score: f32,
-    /// 1 for a full-text match, 0 for a fuzzy title match only.
+    /// 2 for a title/description full-text hit, 1 for a fuzzy title match, 0
+    /// for a transcript hit. Separate tiers rather than one numeric scale,
+    /// because a title match and a transcript hit are different kinds of
+    /// evidence - see migration 0011.
     pub match_tier: i32,
     pub matched_by: String,
     pub snippet: String,
+    /// Position of the best matching transcript cue, in milliseconds. `None`
+    /// for everything that is not a transcript.
+    ///
+    /// Seek with `player.seekTo(start_ms / 1000)`. This is the reason a
+    /// transcript hit is worth surfacing separately from a title match: it
+    /// answers *where*, not just *which video*.
+    pub start_ms: Option<i32>,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +50,12 @@ pub struct SearchQuery {
     /// Include the fuzzy trigram tier. See the note on the SQL: it has a noise
     /// floor, so a precise query may want this off.
     pub include_fuzzy: bool,
+    /// Include transcript full-text hits.
+    ///
+    /// Separate from `include_fuzzy` on purpose: transcripts are matched with
+    /// real full-text and are precise, so asking for less fuzzy matching
+    /// should not throw them away with the noisy tier.
+    pub include_transcripts: bool,
 }
 
 /// Deliberately not built with the query builder: the search is a call to
@@ -50,7 +66,7 @@ pub struct SearchQuery {
 /// and function resolution will not narrow bigint to int implicitly, so the
 /// call fails to resolve without them.
 const CALL: &str =
-    "SELECT * FROM public.search_content($1, $2::int, $3::int, $4, $5, $6::regconfig, $7)";
+    "SELECT * FROM public.search_content($1, $2::int, $3::int, $4, $5, $6::regconfig, $7, $8)";
 
 pub async fn search(db: &DatabaseConnection, q: &SearchQuery) -> anyhow::Result<Vec<SearchHit>> {
     let statement = Statement::from_sql_and_values(
@@ -64,6 +80,7 @@ pub async fn search(db: &DatabaseConnection, q: &SearchQuery) -> anyhow::Result<
             q.channel_id.clone().into(),
             q.text_config.clone().into(),
             q.include_fuzzy.into(),
+            q.include_transcripts.into(),
         ],
     );
 
@@ -93,14 +110,26 @@ fn to_hit(row: &QueryResult) -> anyhow::Result<SearchHit> {
         match_tier: row.try_get("", "match_tier")?,
         matched_by: row.try_get("", "matched_by")?,
         snippet: row.try_get("", "snippet")?,
+        start_ms: row.try_get("", "start_ms")?,
     })
 }
 
 impl SearchHit {
-    /// The id a `video` command would take, or a playlist URL for a playlist.
+    /// A timestamped watch URL for a transcript hit, a plain one otherwise.
+    ///
+    /// The `&t=` parameter is seconds, which is why this divides. It is
+    /// YouTube's own convention, so the link works when pasted anywhere.
     pub fn reference(&self) -> String {
         match self.source.as_str() {
             "playlist" => format!("https://www.youtube.com/playlist?list={}", self.id),
+            "transcript" => match self.start_ms {
+                Some(ms) => format!(
+                    "https://www.youtube.com/watch?v={}&t={}s",
+                    self.id,
+                    ms / 1000
+                ),
+                None => format!("https://www.youtube.com/watch?v={}", self.id),
+            },
             _ => format!("https://www.youtube.com/watch?v={}", self.id),
         }
     }
@@ -123,6 +152,7 @@ mod tests {
             match_tier: 1,
             matched_by: "fts".into(),
             snippet: String::new(),
+            start_ms: None,
         }
     }
 
@@ -141,5 +171,37 @@ mod tests {
             hit("playlist").reference(),
             "https://www.youtube.com/playlist?list=abc"
         );
+    }
+
+    #[test]
+    fn a_transcript_hit_links_straight_to_the_moment() {
+        // The whole point of keeping transcripts in their own tier: the result
+        // answers *where*, not just which video.
+        let mut transcript = hit("transcript");
+        transcript.start_ms = Some(7_320);
+        assert_eq!(
+            transcript.reference(),
+            "https://www.youtube.com/watch?v=abc&t=7s"
+        );
+    }
+
+    #[test]
+    fn a_transcript_hit_without_a_position_is_still_linkable() {
+        // A document can match with no cue at all, if the phrase only survives
+        // deduplication. Better a working link than a broken one.
+        assert_eq!(
+            hit("transcript").reference(),
+            "https://www.youtube.com/watch?v=abc"
+        );
+    }
+
+    #[test]
+    fn the_seek_parameter_is_seconds_not_milliseconds() {
+        // `&t=` takes seconds. Passing milliseconds would seek to roughly
+        // 1000x the intended position - a plausible-looking link that lands
+        // somewhere else entirely.
+        let mut transcript = hit("transcript");
+        transcript.start_ms = Some(94_160);
+        assert!(transcript.reference().ends_with("&t=94s"));
     }
 }

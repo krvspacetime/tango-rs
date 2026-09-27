@@ -517,7 +517,7 @@ snapshotted.
 
 ## search
 
-Searches everything harvested, videos and playlists together, from the
+Searches everything harvested — videos, playlists, and transcripts — from the
 database. There is no API involved.
 
 ```powershell
@@ -528,10 +528,12 @@ cargo run -- search "spider web"
 [fts]   0.993  video     Is spider web really stronger than steel?
                  »spider« »web« really stronger than steel
                  2026-08-02  wt4p2oalmRY
-[fuzzy]   0.615  video     World's Largest Spiderweb
-                 2026-02-07  Bt3boxwRF84
+[transcript] 0.178  transcript  Heating A Ball Just By Squeezing It
+                 circle. This is because Io, Europa, and Ganymede are all in
+                 »orbital« »resonance«. Each time Ganymede completes one
+                 at 00:07  https://www.youtube.com/watch?v=hPoJWjJ9Ao8&t=7s
 
-3 result(s)
+2 result(s)
 ```
 
 | Option | Default | Notes |
@@ -543,18 +545,53 @@ cargo run -- search "spider web"
 | `--exact` | off | Literal substring on the title, skipping full-text search |
 | `--lang` | `english` | PostgreSQL text search configuration |
 | `--no-fuzzy` | off | Full-text only; drops the trigram tier |
+| `--no-transcripts` | off | Skip transcripts |
 | `--json` | off | Machine-readable output |
 
-### Two tiers
+### Three tiers
 
-A full-text hit is stronger evidence than a fuzzy title match, so results come
-back in tiers and **full-text always sorts above fuzzy**:
+Results come back in tiers, strongest first. A full-text title hit is stronger
+evidence than a fuzzy title match, and both are stronger than something said
+*inside* a video:
 
-| Tier | `matched_by` | How it matched |
+| `match_tier` | `matched_by` | How it matched |
 | --- | --- | --- |
-| 1 | `fts` | `ts_rank` over the generated `fts` column (title weight A, description B) |
-| 1 | `substring` | `--exact` literal title match |
-| 0 | `fuzzy` | `word_similarity` over the trigram-indexed title |
+| 2 | `fts` | `ts_rank` over the generated `fts` column (title weight A, description B) |
+| 2 | `substring` | `--exact` literal title match |
+| 1 | `fuzzy` | `word_similarity` over the trigram-indexed title |
+| 0 | `transcript` | `ts_rank` over the transcript document's generated `tsv` |
+
+Transcripts get their own tier rather than a lower `score` because they are
+weaker evidence of a *different kind*. A title match says the video is **about**
+X; a transcript match says X was **said** somewhere in ninety minutes, which
+might be an aside. Merging them onto one numeric scale would let a lucky phrase
+in a long transcript outrank a precise title match.
+
+A video whose own title matched is not also returned as a transcript hit — the
+same suppression the fuzzy branches use — so the same video never appears twice.
+
+### `--no-fuzzy` does not drop transcripts
+
+They are separate parameters, on purpose. Fuzzy matching is trigram similarity
+over titles and has a noise floor; transcript matching is real full-text and is
+precise. `--no-fuzzy` asks for precision, and throwing the precise tier away with
+the noisy one would not be that.
+
+### Transcript hits carry a position
+
+`start_ms` is the best matching cue's offset, and `reference()` turns it into a
+`&t=` link that seeks there. `--json` exposes it as a field. It is `null` for
+anything that is not a transcript.
+
+Ties among equally good cues are broken by position, so the **earliest** one
+wins — the first time the thing was said.
+
+One row is returned per `(video, language, source)`, so a video with both a
+manual and an auto English transcript appears twice. That is correct: they are
+different text, and comparing them needs both.
+
+Note that the `tsv` columns are generated with a fixed `'english'`
+configuration, so `--lang` cannot be honoured for transcripts.
 
 The original sorted all four branches by a single `rank`, but `ts_rank` lands
 around 0.03–0.15 for a typical single-term query while `similarity` was
