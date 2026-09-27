@@ -113,8 +113,10 @@ impl<C: YoutubeV3> V3App<C> {
                 }
                 if collect_videos {
                     eprintln!(
-                        "[v3][warn] --collect-videos is ignored: playlist member videos are not \
-                         harvested by this backend yet. The playlists themselves are still saved."
+                        "[v3][warn] --collect-videos is ignored: discovered playlists are saved \
+                         as rows, but their member videos are not harvested yet. The uploads \
+                         playlist is unaffected - its members are always linked, which is where \
+                         every playlist_videos row on this path comes from."
                     );
                 }
                 if skip_existing {

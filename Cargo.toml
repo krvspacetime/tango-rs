@@ -8,7 +8,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 dotenvy = "0.15.7"
-sea-orm = { version = "1.1.20", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+sea-orm = { version = "2.0.3", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+# Pinned to the same version as sea-orm above. The SeaORM migration docs target
+# 2.0.x; the 1.1 line has had no release since Nov 2025.
+#
+# 2.0.4 landed two days before this commit and is deliberately not used: there
+# is no reason for an application to be the first thing to run it.
+#
+# Default features are off because they pull in `cli`, which drags in clap,
+# dotenvy, and the whole sea-orm-cli binary. tango-rs runs migrations from its
+# own `migrate` subcommand and never shells out to the standalone CLI, so that
+# is several minutes of build time spent on a binary nothing calls.
+sea-orm-migration = { version = "2.0.3", default-features = false, features = ["sqlx-postgres", "runtime-tokio-rustls"] }
 tokio = { version = "1.52.3", features = ["full"] }
 argh = "0.1.19"
 reqwest = { version = "0.12", features = ["json"] }
