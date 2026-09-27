@@ -1,6 +1,6 @@
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, QueryFilter,
-    QuerySelect,
+    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend,
+    DbErr, EntityTrait, QueryFilter, QuerySelect, Statement, TransactionTrait,
 };
 use std::collections::HashSet;
 use std::time::Instant;
@@ -8,9 +8,12 @@ use std::time::Instant;
 use crate::entities::channel;
 use crate::entities::playlist;
 use crate::entities::playlist_video;
+use crate::entities::transcript;
+use crate::entities::transcript_document;
 use crate::entities::video;
-use crate::models::youtube::{ChannelAbout, PlaylistDetail, VideoRecord};
+use crate::models::youtube::{ChannelAbout, PlaylistDetail, SubtitleAvailability, VideoRecord};
 use crate::models::youtube_v3::{ChannelDetails, PlaylistMemberRow, PlaylistRow, VideoRow};
+use crate::transcript::ParsedCue;
 
 pub struct DbService {
     db_conn: DatabaseConnection,
@@ -629,4 +632,181 @@ impl DbService {
         }
         Ok(())
     }
+
+    // -----------------------------------------------------------------------
+    // Transcripts
+    // -----------------------------------------------------------------------
+
+    /// Videos worth attempting a transcript fetch for, newest first.
+    ///
+    /// Accepts a `UC...` id or an `@handle`; a URL is reduced by the caller to
+    /// one of those first, so both are matched in the same query.
+    ///
+    /// `captions_available IS DISTINCT FROM false` is the whole point of the
+    /// column: `false` is the one value that means "do not spend a yt-dlp call
+    /// on this". `NULL` is unknown, and unknown is worth attempting.
+    pub async fn transcript_targets(
+        &self,
+        channel: &str,
+        limit: u64,
+        skip_existing: bool,
+    ) -> anyhow::Result<Vec<TranscriptTarget>> {
+        let skip = if skip_existing {
+            "AND NOT EXISTS (SELECT 1 FROM public.video_transcript_documents d \
+             WHERE d.video_id = v.id)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT v.id, v.subtitle_availability, v.captions_available \
+             FROM public.videos v \
+             JOIN public.channels c ON c.id = v.channel_id \
+             WHERE (c.id = $1 OR c.handle = $1) \
+               AND v.captions_available IS DISTINCT FROM false \
+               {skip} \
+             ORDER BY v.published_at DESC \
+             LIMIT $2::int"
+        );
+
+        let rows = self
+            .db_conn
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                &sql,
+                [channel.into(), (limit as i64).into()],
+            ))
+            .await
+            .map_err(|e| anyhow::anyhow!("could not list transcript targets: {e}"))?;
+
+        let mut targets = Vec::with_capacity(rows.len());
+        for row in rows {
+            let availability: Option<serde_json::Value> =
+                row.try_get("", "subtitle_availability")?;
+            // NULL here means unknown, not empty. A JSON null or a missing key
+            // is treated the same way rather than becoming an empty list.
+            let availability = match availability {
+                Some(serde_json::Value::Object(map)) => {
+                    serde_json::from_value(serde_json::Value::Object(map)).ok()
+                }
+                _ => None,
+            };
+            targets.push(TranscriptTarget {
+                id: row.try_get("", "id")?,
+                availability,
+            });
+        }
+        Ok(targets)
+    }
+
+    /// Records which caption tracks a video has, so discovery is paid once.
+    ///
+    /// The fetch is the expensive half of a transcript pass and discovery is a
+    /// separate yt-dlp invocation, so discarding this would mean paying for it
+    /// again on every run.
+    pub async fn save_subtitle_availability(
+        &self,
+        video_id: &str,
+        availability: &SubtitleAvailability,
+    ) -> anyhow::Result<()> {
+        let json = serde_json::to_value(availability)?;
+        video::Entity::update_many()
+            .col_expr(
+                video::Column::SubtitleAvailability,
+                sea_orm::sea_query::Expr::cust(format!(
+                    "'{}'::jsonb",
+                    json.to_string().replace('\'', "''")
+                )),
+            )
+            .filter(video::Column::Id.eq(video_id))
+            .exec(&self.db_conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Replaces one transcript: cues and deduplicated document together.
+    ///
+    /// Delete-then-insert rather than an upsert, because a re-fetch is a
+    /// replacement — YouTube can re-cut a caption track, leaving stale cues
+    /// behind that no longer correspond to any timestamp in the new file.
+    pub async fn save_transcript(
+        &self,
+        video_id: &str,
+        lang: &str,
+        source: &str,
+        cues: &[ParsedCue],
+        document: &str,
+    ) -> anyhow::Result<()> {
+        let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+        let txn = self.db_conn.begin().await?;
+
+        transcript::Entity::delete_many()
+            .filter(transcript::Column::VideoId.eq(video_id))
+            .filter(transcript::Column::Lang.eq(lang))
+            .filter(transcript::Column::Source.eq(source))
+            .exec(&txn)
+            .await?;
+
+        transcript_document::Entity::delete_many()
+            .filter(transcript_document::Column::VideoId.eq(video_id))
+            .filter(transcript_document::Column::Lang.eq(lang))
+            .filter(transcript_document::Column::Source.eq(source))
+            .exec(&txn)
+            .await?;
+
+        if !cues.is_empty() {
+            let rows: Vec<transcript::ActiveModel> = cues
+                .iter()
+                .map(|cue| transcript::ActiveModel {
+                    video_id: Set(video_id.to_string()),
+                    lang: Set(lang.to_string()),
+                    source: Set(source.to_string()),
+                    cue_index: Set(cue.index),
+                    start_ms: Set(cue.start_ms),
+                    end_ms: Set(cue.end_ms),
+                    content: Set(cue.text.clone()),
+                    updated_at: Set(now),
+                })
+                .collect();
+            transcript::Entity::insert_many(rows).exec(&txn).await?;
+        }
+
+        transcript_document::Entity::insert(transcript_document::ActiveModel {
+            video_id: Set(video_id.to_string()),
+            lang: Set(lang.to_string()),
+            source: Set(source.to_string()),
+            body: Set(document.to_string()),
+            updated_at: Set(now),
+        })
+        .exec(&txn)
+        .await?;
+
+        txn.commit().await?;
+        Ok(())
+    }
+
+    /// Records how a transcript attempt ended.
+    ///
+    /// Free text with no CHECK, deliberately. The vocabulary is still being
+    /// settled, and a constraint guessed now is as awkward to remove as the
+    /// primary key on the transcript tables would have been.
+    pub async fn set_transcript_status(&self, video_id: &str, status: &str) -> anyhow::Result<()> {
+        video::Entity::update_many()
+            .col_expr(
+                video::Column::TranscriptStatus,
+                sea_orm::sea_query::Expr::value(status),
+            )
+            .filter(video::Column::Id.eq(video_id))
+            .exec(&self.db_conn)
+            .await?;
+        Ok(())
+    }
+}
+
+/// A video queued for a transcript attempt, with whatever is already known
+/// about its caption tracks.
+pub struct TranscriptTarget {
+    pub id: String,
+    /// `None` means the track list has never been fetched, which is different
+    /// from "this video has no captions".
+    pub availability: Option<SubtitleAvailability>,
 }

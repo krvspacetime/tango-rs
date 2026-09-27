@@ -41,16 +41,55 @@ pub enum Subcommand {
     Categorize(CategorizeCommand),
     Search(SearchCommand),
     Doctor(DoctorCommand),
+    Transcript(TranscriptCommand),
+}
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "transcript")]
+/// Fetch and index transcripts for a channel's harvested videos.
+pub struct TranscriptCommand {
+    #[argh(positional)]
+    /// channel handle, UC... id, or channel URL.
+    pub channel: String,
+
+    #[argh(option, default = "5")]
+    /// how many videos to attempt. (default: 5)
+    pub limit: u64,
+
+    #[argh(option)]
+    /// language to fetch, repeatable, in preference order. defaults to en.
+    pub lang: Vec<String>,
+
+    #[argh(option, default = "String::from(\"manual_then_auto\")")]
+    /// which caption pool to prefer: manual_only, auto_only,
+    /// manual_then_auto, or auto_then_manual. (default: manual_then_auto)
+    pub source: String,
+
+    #[argh(option, default = "String::from(\"regional\")")]
+    /// how closely a track must match: exact or regional. (default: regional)
+    pub match_mode: String,
+
+    #[argh(switch)]
+    /// skip videos that already have a transcript. use this to resume an
+    /// interrupted run; omit it to refresh.
+    pub skip_existing: bool,
+
+    #[argh(switch)]
+    /// report what would be fetched, using stored availability only. contacts
+    /// neither YouTube nor the database for writes.
+    pub dry_run: bool,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
 #[argh(subcommand, name = "doctor")]
 /// Check that this install works, layer by layer.
-///
-/// Braces, not `;`: argh's derive rejects `syn::Fields::Unit` outright, so a
-/// unit struct never gains the `FromArgs`/`SubCommand` impls the enum needs.
-/// An empty named-field struct is the same thing arities-wise and is accepted.
 pub struct DoctorCommand {}
+
+// Braces, not `;`: argh's derive rejects `syn::Fields::Unit` outright, so a
+// unit struct never gains the `FromArgs`/`SubCommand` impls the enum needs. An
+// empty named-field struct is the same thing arities-wise and is accepted.
+// Deliberately a plain comment rather than a doc comment, because argh renders
+// the doc comment as the command's help text.
 
 #[derive(FromArgs, PartialEq, Debug)]
 #[argh(subcommand, name = "search")]
@@ -216,7 +255,8 @@ impl From<Subcommand> for Event {
             Subcommand::Migrate(_)
             | Subcommand::Categorize(_)
             | Subcommand::Search(_)
-            | Subcommand::Doctor(_) => unreachable!("handled before dispatch"),
+            | Subcommand::Doctor(_)
+            | Subcommand::Transcript(_) => unreachable!("handled before dispatch"),
             Subcommand::Video(cmd) => Event::HarvestVideo {
                 url: cmd.url,
                 output: cmd.output,

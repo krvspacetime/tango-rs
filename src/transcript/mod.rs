@@ -24,16 +24,10 @@
 //! searching deduplicated prose finds a whole-transcript match, searching cues
 //! finds a position to seek to.
 
-// Landed ahead of its caller: the `transcript` command that will drive this
-// does not exist yet, and in a binary crate test-only use does not count, so
-// everything below reads as dead. Remove this with the command.
-#![allow(dead_code)]
-#![allow(unused_imports)]
-
 pub mod dedup;
 pub mod normalize;
+pub mod runner;
 pub mod vtt;
 
 pub use dedup::deduplicate_blocks;
-pub use normalize::normalize_caption_text;
-pub use vtt::{ParsedCue, parse_vtt_cues, timestamp_to_ms};
+pub use vtt::{ParsedCue, parse_vtt_cues};

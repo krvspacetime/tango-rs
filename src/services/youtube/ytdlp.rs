@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -7,6 +7,8 @@ use tokio::process::Command;
 
 use super::backend::YoutubeBackend;
 use crate::models::youtube::{ChannelAbout, ChannelEntry, PlaylistDetail, VideoDetail};
+use crate::services::youtube::subtitle::inspect_subtitles;
+use crate::services::youtube::subtitle_policy::SubtitleSource;
 
 /// Extractor arguments shared by every invocation.
 ///
@@ -137,6 +139,55 @@ impl YtdlpBackend {
             .ok_or_else(|| anyhow::anyhow!("yt-dlp --version produced no output"))
     }
 
+    /// Which caption tracks a video has, in one invocation.
+    ///
+    /// Reuses `video_args`, so this is a metadata fetch that happens to carry
+    /// the caption maps. That is what makes discovery worth persisting: the
+    /// caller stores the result and never has to ask again.
+    pub async fn subtitle_availability(
+        &self,
+        url: &str,
+    ) -> anyhow::Result<crate::models::youtube::SubtitleAvailability> {
+        let args = video_args(url);
+        let line = self
+            .run(&args, url)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("yt-dlp returned no output for {url}"))?;
+        let detail: VideoDetail = serde_json::from_str(&line)
+            .with_context(|| format!("could not parse yt-dlp output for {url}"))?;
+        Ok(inspect_subtitles(&detail))
+    }
+
+    /// Downloads one caption track as WebVTT and returns the file's contents.
+    ///
+    /// The caller owns `output_dir`; this removes the file it wrote so a long
+    /// run does not accumulate transcripts on disk.
+    pub async fn fetch_subtitle(
+        &self,
+        url: &str,
+        video_id: &str,
+        lang: &str,
+        source: SubtitleSource,
+        output_dir: &Path,
+    ) -> anyhow::Result<String> {
+        tokio::fs::create_dir_all(output_dir).await?;
+        let args = subtitle_args(url, lang, source, output_dir);
+        self.run(&args, url).await?;
+
+        let path = output_dir.join(format!("{video_id}.{lang}.vtt"));
+        let contents = tokio::fs::read_to_string(&path).await.with_context(|| {
+            format!(
+                "yt-dlp reported success but {lang} is not at {} - it may have \
+                 matched a different track, or none",
+                path.display()
+            )
+        })?;
+        let _ = tokio::fs::remove_file(&path).await;
+        Ok(contents)
+    }
+
     /// Single-shot extraction, used by the retrying `extract_video`.
     async fn extract_video_once(&self, args: &[String], url: &str) -> anyhow::Result<VideoDetail> {
         let line = self
@@ -231,6 +282,47 @@ fn channel_about_args(target_url: &str) -> Vec<String> {
         "--socket-timeout".into(),
         "30".into(),
         target_url.to_string(),
+    ]
+}
+
+/// Argument vector for downloading one caption track to disk.
+///
+/// Deliberately contains neither `--dump-json` nor `--list-subs`. Both put
+/// yt-dlp into an information-only mode, and in that mode it does not write the
+/// subtitle file even with `--write-subs` present. Verified on 2026-09-27
+/// across all three combinations: only a bare fetch writes the `.vtt`.
+///
+/// The consequence shapes the whole transcript workflow. Discovery and fetch
+/// are two separate invocations, and since the fetch is the expensive one, a
+/// workflow that discovers first must persist what it learned or pay twice.
+fn subtitle_args(url: &str, lang: &str, source: SubtitleSource, output_dir: &Path) -> Vec<String> {
+    vec![
+        "--ies".into(),
+        "youtube".into(),
+        "--no-playlist".into(),
+        "--skip-download".into(),
+        // Manual and automatic tracks are written to the same filename, so
+        // asking for the wrong one would either fetch nothing or fetch a
+        // different track than the resolver chose.
+        if source == SubtitleSource::Manual {
+            "--write-subs".into()
+        } else {
+            "--write-auto-subs".into()
+        },
+        "--sub-format".into(),
+        "vtt".into(),
+        "--sub-langs".into(),
+        lang.to_string(),
+        "--no-warnings".into(),
+        "--no-progress".into(),
+        "--ignore-config".into(),
+        "--socket-timeout".into(),
+        "30".into(),
+        "--extractor-args".into(),
+        EXTRACTOR_ARGS.into(),
+        "-o".into(),
+        format!("{}/{}.%(ext)s", output_dir.display(), "%(id)s"),
+        url.to_string(),
     ]
 }
 

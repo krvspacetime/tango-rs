@@ -21,11 +21,6 @@
 //!     order, not the language, is what decides.
 //!   - Nothing resolvable yields an unresolved result, never a guess.
 
-// Landed ahead of its caller: the `transcript` command that will drive this
-// does not exist yet, and in a binary crate test-only use does not count, so
-// everything below reads as dead. Remove this when the command lands.
-#![allow(dead_code)]
-
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -36,6 +31,15 @@ pub enum LanguageMatch {
     Exact,
     /// The exact code first, then any regional variant of it, sorted.
     Regional,
+}
+
+impl fmt::Display for LanguageMatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Exact => "exact",
+            Self::Regional => "regional",
+        })
+    }
 }
 
 /// Which pool of tracks to consult, and in what order.
@@ -49,13 +53,43 @@ pub enum SubtitleSourcePolicy {
 
 impl fmt::Display for SubtitleSourcePolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
+        f.write_str(match self {
             Self::ManualOnly => "manual_only",
             Self::AutoOnly => "auto_only",
-            Self::AutoThenManual => "auto_then_manual",
             Self::ManualThenAuto => "manual_then_auto",
-        };
-        f.write_str(s)
+            Self::AutoThenManual => "auto_then_manual",
+        })
+    }
+}
+
+impl std::str::FromStr for SubtitleSourcePolicy {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "manual_only" => Ok(Self::ManualOnly),
+            "auto_only" => Ok(Self::AutoOnly),
+            "manual_then_auto" => Ok(Self::ManualThenAuto),
+            "auto_then_manual" => Ok(Self::AutoThenManual),
+            other => Err(format!(
+                "{other:?} is not a source policy. Use manual_only, auto_only, \
+                 manual_then_auto or auto_then_manual."
+            )),
+        }
+    }
+}
+
+impl std::str::FromStr for LanguageMatch {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "exact" => Ok(Self::Exact),
+            "regional" => Ok(Self::Regional),
+            other => Err(format!(
+                "{other:?} is not a language match mode. Use exact or regional."
+            )),
+        }
     }
 }
 
@@ -611,6 +645,40 @@ mod tests {
         assert_eq!(
             SubtitleSourcePolicy::AutoThenManual.to_string(),
             "auto_then_manual"
+        );
+    }
+
+    #[test]
+    fn policy_names_parse_back_to_themselves() {
+        // Round-trip, because the CLI takes the Display form as input. A
+        // mismatch would make --source reject a value the docs advertise.
+        for policy in [
+            SubtitleSourcePolicy::ManualOnly,
+            SubtitleSourcePolicy::AutoOnly,
+            SubtitleSourcePolicy::ManualThenAuto,
+            SubtitleSourcePolicy::AutoThenManual,
+        ] {
+            let parsed: SubtitleSourcePolicy = policy.to_string().parse().unwrap();
+            assert_eq!(parsed, policy);
+        }
+    }
+
+    #[test]
+    fn an_unknown_policy_name_is_refused_with_the_valid_set() {
+        let err = "whatever".parse::<SubtitleSourcePolicy>().unwrap_err();
+        assert!(
+            err.contains("manual_then_auto"),
+            "should list the options: {err}"
+        );
+
+        assert!("nope".parse::<LanguageMatch>().is_err());
+        assert_eq!(
+            "exact".parse::<LanguageMatch>().unwrap(),
+            LanguageMatch::Exact
+        );
+        assert_eq!(
+            "regional".parse::<LanguageMatch>().unwrap(),
+            LanguageMatch::Regional
         );
     }
 }

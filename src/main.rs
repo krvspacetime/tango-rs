@@ -187,6 +187,63 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
     Ok(())
 }
 
+/// Fetches and indexes transcripts for a channel's harvested videos.
+///
+/// Its own command rather than part of a harvest: transcripts cost a yt-dlp
+/// call per video, and a `--backend v3` run that silently shelled out to
+/// yt-dlp would make the backend choice a lie and hide a network cost. Same
+/// reasoning as `categorize`.
+async fn run_transcript(config: &AppConfig, cmd: cli::TranscriptCommand) -> anyhow::Result<()> {
+    // The channel may arrive as a URL, which the selector cannot read. Reduce
+    // it to an id or a handle first, the way `categorize` does.
+    let selector = crate::services::youtube::v3::selector::parse_channel_selector(&cmd.channel)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not read a channel id or handle from {:?}. Expected a UC... id, an \
+                 @handle, or a channel URL.",
+                cmd.channel
+            )
+        })?;
+    let key = match selector {
+        crate::services::youtube::v3::selector::ChannelSelector::Handle(handle) => handle,
+        crate::services::youtube::v3::selector::ChannelSelector::Id(id) => id,
+    };
+
+    let source_policy: crate::services::youtube::subtitle_policy::SubtitleSourcePolicy = cmd
+        .source
+        .parse()
+        .map_err(|e: String| anyhow::anyhow!("--source: {e}"))?;
+    let language_match: crate::services::youtube::subtitle_policy::LanguageMatch = cmd
+        .match_mode
+        .parse()
+        .map_err(|e: String| anyhow::anyhow!("--match-mode: {e}"))?;
+
+    let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
+    let runner = crate::transcript::runner::TranscriptRunner::new(
+        std::sync::Arc::new(DbService::new(db)),
+        config.yt_dlp().to_path_buf(),
+    );
+
+    let report = runner
+        .run(
+            &key,
+            &crate::transcript::runner::TranscriptOptions {
+                limit: cmd.limit,
+                languages: cmd.lang,
+                source_policy,
+                language_match,
+                skip_existing: cmd.skip_existing,
+                dry_run: cmd.dry_run,
+            },
+        )
+        .await?;
+
+    if report.failed > 0 {
+        anyhow::bail!("{} transcript fetch(es) failed; see above", report.failed);
+    }
+    Ok(())
+}
+
 /// Reports whether this install actually works, one layer at a time.
 ///
 /// Exits non-zero when something is broken, so it can gate a deploy or a cron
@@ -218,6 +275,7 @@ async fn main() -> anyhow::Result<()> {
         cli::Subcommand::Categorize(cmd) => return run_categorize(&config, cmd).await,
         cli::Subcommand::Search(cmd) => return run_search(&config, cmd).await,
         cli::Subcommand::Doctor(_) => return run_doctor(&config).await,
+        cli::Subcommand::Transcript(cmd) => return run_transcript(&config, cmd).await,
         other => Event::from(other),
     };
 

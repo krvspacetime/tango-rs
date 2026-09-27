@@ -182,7 +182,7 @@ isolation, is in [docs/setup.md](docs/setup.md#verifying-the-installation).
 
 ```text
 tango-rs [--backend <backend>] <video|playlist|channel> <url> [options]
-tango-rs <migrate|categorize|search|doctor> [options]
+tango-rs <migrate|categorize|search|doctor|transcript> [options]
 ```
 
 `--backend ytdlp` is the default (`yt-dlp` is accepted as a synonym).
@@ -248,6 +248,25 @@ gate a deploy or a cron job. Read-only, and it never contacts YouTube beyond
 asking yt-dlp for its version. A missing API key is a warning, not a failure,
 because the yt-dlp backend does not need one. See
 [docs/commands.md](docs/commands.md#doctor).
+
+## Transcripts
+
+```powershell
+cargo run -- transcript "@example" --limit 5
+cargo run -- transcript "@example" --limit 5 --lang "en:en-orig" --dry-run
+```
+
+Fetches and indexes transcripts for videos already in the database, writing
+per-cue rows for click-to-seek and a deduplicated body for whole-transcript
+search. It is its own command rather than part of a harvest, because transcripts
+cost a yt-dlp call per video and a `--backend v3` run that quietly shelled out to
+yt-dlp would make the backend choice a lie.
+
+Videos the Data API already reported as having no captions are skipped, and
+whatever the run learns about which languages a video has is stored, so a later
+run does not pay for discovery again. A request that cannot be satisfied stays
+unresolved rather than being quietly filled with a different language. See
+[docs/commands.md](docs/commands.md#transcript).
 
 ## Harvest a video
 
@@ -388,7 +407,7 @@ Two caveats on data fidelity, both current behaviour rather than misconfiguratio
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # 75 tests, all offline
+cargo test       # 151 tests, all offline
 ```
 
 The tests are all offline and need neither a database nor a network: they cover

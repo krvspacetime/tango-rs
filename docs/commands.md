@@ -16,6 +16,7 @@ see [todo.md](todo.md).
 - [search](#search)
 - [migrate](#migrate)
 - [doctor](#doctor)
+- [transcript](#transcript)
 - [What each command persists](#what-each-command-persists)
 - [Output files](#output-files)
 - [Exit codes and error reporting](#exit-codes-and-error-reporting)
@@ -650,6 +651,73 @@ Checks that finished before the deadline are still reported, so "connected, then
 nothing came back from the schema query" narrows the fault further than a bare
 timeout would.
 
+## transcript
+
+Fetches and indexes transcripts for a channel's already-harvested videos. Writes
+per-cue rows to `video_transcripts` and a deduplicated body to
+`video_transcript_documents`.
+
+```powershell
+cargo run -- transcript "@veritasium" --limit 5
+cargo run -- transcript "@veritasium" --limit 5 --lang "en:en-orig"
+cargo run -- transcript "@veritasium" --limit 5 --skip-existing
+cargo run -- transcript "@veritasium" --limit 5 --dry-run
+```
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `--limit` | `5` | Videos to attempt, newest first |
+| `--lang` | `en` | Repeatable, in preference order. `en:en-orig,en-US` gives an explicit variant order. |
+| `--source` | `manual_then_auto` | `manual_only`, `auto_only`, `manual_then_auto`, `auto_then_manual` |
+| `--match-mode` | `regional` | `exact` will not match an `en` request with an `en-GB` track |
+| `--skip-existing` | off | Resume: skip videos that already have a transcript |
+| `--dry-run` | off | Report what would be fetched, from stored availability only. Contacts neither YouTube nor the database for writes. |
+
+Its own command rather than part of a harvest, for the same reason `categorize`
+is one: transcripts cost a yt-dlp call per video, and a `--backend v3` run that
+quietly shelled out to yt-dlp would make the backend choice a lie and hide a
+network cost.
+
+### What it does per video
+
+1. **Skips anything the Data API already said has no captions.**
+   `videos.captions_available = false` is the only value that saves a call;
+   `NULL` is unknown and is worth attempting.
+2. **Uses stored availability if there is any**, otherwise spends one call
+   discovering it — and **stores it**, so that is paid once per video ever.
+3. **Resolves the request** against what is actually available. An unresolvable
+   request stays unresolved; no substitute is invented, and the run prints the
+   tracks that were on offer.
+4. **Fetches, parses, stores.**
+
+Discovery and fetch are two separate yt-dlp invocations, because `--dump-json`
+and `--list-subs` both put yt-dlp into an information-only mode in which
+`--write-subs` writes nothing. A fetch is roughly 11s.
+
+### Searching what it stored
+
+```sql
+-- Click-to-seek: ranked cues with a position to jump to.
+SELECT t.cue_index, t.start_ms, t.end_ms,
+       ts_headline('english', t.content, plainto_tsquery('english', 'balloon valve')) AS hit
+FROM video_transcripts t
+WHERE t.tsv @@ plainto_tsquery('english', 'balloon valve')
+ORDER BY t.start_ms;
+
+-- Which videos mention something, without a position.
+SELECT video_id, lang, source, ts_rank(tsv, plainto_tsquery('english', 'air between balloons'))
+FROM video_transcript_documents
+WHERE tsv @@ plainto_tsquery('english', 'air between balloons');
+```
+
+`tango-rs search` does **not** cover transcripts yet. The `tsv` columns and
+their GIN indexes exist and work; what is missing is folding transcripts into
+`search_content` and deciding how a transcript hit ranks against a title match.
+
+The `tsv` columns use a fixed `'english'` configuration, because a generated
+column cannot take a runtime parameter. `--match-mode` is unrelated to this; the
+per-query `--lang` on `tango-rs search` cannot be honoured for transcripts.
+
 ## What each command persists
 
 | | `channels` | `videos` | `playlists` | `playlist_videos` |
@@ -662,6 +730,7 @@ timeout would.
 | `categorize` | — | marks `source_tab` | — | — |
 | `search` | — | — | — | — (read-only) |
 | `doctor` | — | — | — | — (read-only) |
+| `transcript` | — | — | — | — (writes `video_transcript*`) |
 
 "Stub" means the channel row exists only to satisfy the foreign key.
 
