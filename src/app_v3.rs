@@ -14,11 +14,12 @@ use tokio::task::JoinHandle;
 
 use crate::models::events::Event;
 use crate::models::youtube_v3::{
-    ChannelDetails, MAX_PAGE_SIZE, PlaylistMemberRow, PlaylistResource, PlaylistRow, VideoResource,
-    VideoRow, parse_count, parse_timestamp,
+    ChannelDetails, PlaylistMemberRow, PlaylistResource, PlaylistRow, VideoResource, VideoRow,
+    parse_count, parse_timestamp,
 };
 use crate::services::db::DbService;
 use crate::services::youtube::v3::YoutubeV3;
+use crate::services::youtube::v3::error::V3Error;
 use crate::services::youtube::v3::selector::parse_channel_selector;
 use crate::services::youtube::v3::thumbnails::select_thumbnail_url;
 
@@ -30,6 +31,11 @@ pub enum V3DbAction {
     SaveVideos(Vec<VideoRow>),
     SavePlaylist(Box<PlaylistRow>),
     SaveMembers(Vec<PlaylistMemberRow>),
+    /// Where an interrupted harvest should continue from.
+    SetResumeToken {
+        channel_id: String,
+        token: Option<String>,
+    },
     MarkSynced {
         channel_id: String,
         latest_published_at: Option<chrono::DateTime<chrono::FixedOffset>>,
@@ -37,8 +43,23 @@ pub enum V3DbAction {
     },
 }
 
+/// What a channel run did. Returned so the caller can decide the exit code:
+/// a run that stopped early must not look like one that finished.
+pub struct ChannelRunReport {
+    pub channel_id: String,
+    pub videos: u64,
+    pub pages: usize,
+    pub resumed_from_page: bool,
+    /// Stopped with pages left, e.g. by `--limit` or the page safety limit.
+    pub truncated: bool,
+    /// Stopped because the API refused, e.g. exhausted quota. Non-None means
+    /// the run is resumable and the error should reach the caller.
+    pub stopped_by: Option<V3Error>,
+}
+
 pub struct V3App<C: YoutubeV3> {
     client: C,
+    db: Arc<DbService>,
     tx: Sender<V3DbAction>,
     writer: Option<JoinHandle<()>>,
 }
@@ -62,6 +83,11 @@ impl<C: YoutubeV3> V3App<C> {
                     V3DbAction::SaveMembers(members) => {
                         worker.save_playlist_members_v3(members).await
                     }
+                    V3DbAction::SetResumeToken { channel_id, token } => {
+                        worker
+                            .set_harvest_resume_token(&channel_id, token.as_deref())
+                            .await
+                    }
                     V3DbAction::MarkSynced {
                         channel_id,
                         latest_published_at,
@@ -81,12 +107,51 @@ impl<C: YoutubeV3> V3App<C> {
 
         Self {
             client,
+            db,
             tx,
             writer: Some(writer),
         }
     }
 
-    pub async fn dispatch(&self, event: Event) -> anyhow::Result<()> {
+    /// Runs one event to completion, then decides the exit code.
+    ///
+    /// Takes `self` so the writer can be drained before the result is known.
+    /// A run that stopped on an API error is a failure even though most of it
+    /// succeeded: reporting success there is how a quota-limited harvest gets
+    /// mistaken for a finished one.
+    pub async fn run(mut self, event: Event) -> anyhow::Result<()> {
+        let report = self.dispatch(event).await?;
+
+        drop(self.tx);
+        if let Some(handle) = self.writer.take() {
+            let _ = handle.await;
+        }
+
+        if let Some(error) = report.stopped_by {
+            anyhow::bail!(
+                "{error}\n[summary] stopped after {} page(s), {} video(s) written to channel {}. \
+                 Re-run the same command to continue from where it stopped.",
+                report.pages,
+                report.videos,
+                report.channel_id
+            );
+        }
+
+        // Reached the end. Say which kind of end, because "the command
+        // finished" and "the channel is fully harvested" are different claims.
+        if report.resumed_from_page {
+            eprintln!("[summary] this run continued an earlier interrupted harvest");
+        }
+        if report.truncated {
+            eprintln!(
+                "[summary] stopped at the --limit with the channel still having more to give; \
+                 the resume token is stored, so re-running continues where this stopped"
+            );
+        }
+        Ok(())
+    }
+
+    async fn dispatch(&self, event: Event) -> anyhow::Result<ChannelRunReport> {
         match event {
             Event::HarvestChannel {
                 url,
@@ -121,8 +186,8 @@ impl<C: YoutubeV3> V3App<C> {
                 }
                 if skip_existing {
                     eprintln!(
-                        "[v3][warn] --skip-existing is ignored: the v3 path always re-fetches. \
-                         Re-running is cheap, so resume is not needed on this path."
+                        "[v3][warn] --skip-existing is ignored: this path resumes from the \
+                         stored page token instead, which is exact rather than set-based."
                     );
                 }
                 if skip_channel_refresh {
@@ -132,8 +197,10 @@ impl<C: YoutubeV3> V3App<C> {
                     );
                 }
 
-                self.harvest_channel(&url, limit, collect_playlists, playlist_limit)
-                    .await
+                let report = self
+                    .harvest_channel(&url, limit, collect_playlists, playlist_limit)
+                    .await?;
+                Ok(report)
             }
             Event::HarvestVideo { .. } | Event::HarvestPlaylist { .. } => {
                 anyhow::bail!(
@@ -150,7 +217,7 @@ impl<C: YoutubeV3> V3App<C> {
         limit: u64,
         collect_playlists: bool,
         playlist_limit: u64,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ChannelRunReport> {
         let selector = parse_channel_selector(input).ok_or_else(|| {
             anyhow::anyhow!(
                 "could not read a channel id or handle from {input:?}. Expected a UC... id, an \
@@ -190,7 +257,7 @@ impl<C: YoutubeV3> V3App<C> {
         // The uploads playlist row does not exist yet; playlist_videos has a
         // foreign key onto it, so register it before linking anything.
         let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
-        let uploads = crate::models::youtube_v3::PlaylistRow {
+        let uploads = PlaylistRow {
             id: channel.uploads_playlist_id.clone(),
             channel_id: channel.id.clone(),
             title: format!("{} - Uploads", channel.title),
@@ -206,36 +273,57 @@ impl<C: YoutubeV3> V3App<C> {
             .send(V3DbAction::SavePlaylist(Box::new(uploads)))
             .await;
 
-        // --- page the uploads playlist ---
-        let mut page_token: Option<String> = None;
-        let mut members: Vec<PlaylistMemberRow> = Vec::new();
-        // Base metadata from playlistItems, keyed by video id, awaiting
-        // enrichment. Kept separate because videos.list returns whatever
-        // subset of the requested ids it recognises.
-        let mut pending: Vec<VideoRow> = Vec::new();
-        let mut latest_published: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+        // --- resume ---
+        // A page token left by an interrupted run is exact: it continues from
+        // the first page that was never written, rather than re-fetching
+        // everything. This is what makes a quota-limited full harvest
+        // finishable, which a watermark could not.
+        let resume = self.resume_token(&channel.id).await?;
+        let mut page_token = resume.clone();
+        let resumed_from_page = resume.is_some();
+        if let Some(token) = &resume {
+            eprintln!("[v3] resuming an interrupted harvest from a stored page token");
+            eprintln!("[v3]   token: {}...", &token[..token.len().min(24)]);
+        }
+
+        // --- page the uploads playlist, committing each page ---
         let mut pages = 0usize;
+        let mut videos_written = 0u64;
+        let mut latest_published: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+        let mut complete = false;
         let mut truncated = false;
+        let mut stopped_by: Option<V3Error> = None;
 
         loop {
-            let page = self
+            let page = match self
                 .client
                 .list_playlist_items(&channel.uploads_playlist_id, page_token.as_deref())
-                .await?;
+                .await
+            {
+                Ok(page) => page,
+                Err(e) => {
+                    stopped_by = Some(to_v3_error(&e));
+                    break;
+                }
+            };
 
             pages += 1;
             if page.items.is_empty() {
+                complete = true;
                 break;
             }
 
+            let mut rows: Vec<VideoRow> = Vec::new();
+            let mut members: Vec<PlaylistMemberRow> = Vec::new();
+
             for item in &page.items {
-                // Deleted or private entries have no video id. They are
-                // common in old channels and must not abort the page.
+                // Deleted or private entries have no video id. They are common
+                // in old channels and must not abort the page.
                 let Some(video_id) = item.video_id() else {
                     continue;
                 };
 
-                if pending.len() as u64 >= limit {
+                if videos_written + rows.len() as u64 >= limit {
                     truncated = true;
                     break;
                 }
@@ -254,7 +342,7 @@ impl<C: YoutubeV3> V3App<C> {
                 }
 
                 let thumbnail_url = select_thumbnail_url(&item.snippet.thumbnails);
-                pending.push(VideoRow {
+                rows.push(VideoRow {
                     id: video_id.to_string(),
                     channel_id: item
                         .snippet
@@ -294,65 +382,98 @@ impl<C: YoutubeV3> V3App<C> {
                 }
             }
 
+            // Enrich this page only. One call covers it, because a page is at
+            // most 50 videos - which is the entire reason batching matters.
+            let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+            let mut enriched: std::collections::HashMap<String, VideoResource> =
+                std::collections::HashMap::new();
+            if !ids.is_empty() {
+                match self.client.enrich_videos(&ids).await {
+                    Ok(list) => {
+                        for video in list {
+                            enriched.insert(video.id.clone(), video);
+                        }
+                    }
+                    Err(e) => {
+                        // Nothing from this page has been written yet, so
+                        // stopping here loses nothing.
+                        stopped_by = Some(to_v3_error(&e));
+                        break;
+                    }
+                }
+            }
+            for row in &mut rows {
+                if let Some(video) = enriched.get(&row.id) {
+                    apply_enrichment(row, video);
+                }
+            }
+
             eprintln!(
-                "[v3] page {pages}: {} items, {} collected{}",
+                "[v3] page {pages}: {} items, {} enriched{}",
                 page.items.len(),
-                pending.len(),
+                rows.len(),
                 if truncated { " (limit reached)" } else { "" }
             );
+
+            // Commit the page before moving on. Ordering matters: the
+            // membership rows reference videos, and the queue is consumed in
+            // order, so videos go first.
+            if !rows.is_empty() {
+                videos_written += rows.len() as u64;
+                let _ = self.tx.send(V3DbAction::SaveVideos(rows)).await;
+            }
+            if !members.is_empty() {
+                let _ = self.tx.send(V3DbAction::SaveMembers(members)).await;
+            }
 
             if truncated {
                 break;
             }
+
             match page.next_page_token {
-                Some(next) if pages < MAX_PAGES => page_token = Some(next),
+                Some(next) if pages < MAX_PAGES => {
+                    // Recorded only after the page is written, so the token
+                    // never points past data that was not committed.
+                    let _ = self
+                        .tx
+                        .send(V3DbAction::SetResumeToken {
+                            channel_id: channel.id.clone(),
+                            token: Some(next.clone()),
+                        })
+                        .await;
+                    page_token = Some(next);
+                }
                 Some(_) => {
                     eprintln!("[v3] stopped at the {MAX_PAGES}-page safety limit");
                     truncated = true;
                     break;
                 }
-                None => break,
+                None => {
+                    complete = true;
+                    break;
+                }
             }
         }
 
-        // --- enrich: one call per 50 videos ---
-        let ids: Vec<String> = pending.iter().map(|row| row.id.clone()).collect();
-        let mut enriched: std::collections::HashMap<String, VideoResource> =
-            std::collections::HashMap::new();
-        for chunk in ids.chunks(MAX_PAGE_SIZE as usize) {
-            if chunk.is_empty() {
-                continue;
-            }
-            for video in self.client.enrich_videos(chunk).await? {
-                enriched.insert(video.id.clone(), video);
-            }
+        // A finished harvest has nothing to resume. Anything else keeps the
+        // token so the next run continues from it.
+        if complete {
+            let _ = self
+                .tx
+                .send(V3DbAction::SetResumeToken {
+                    channel_id: channel.id.clone(),
+                    token: None,
+                })
+                .await;
         }
 
-        let mut enriched_count = 0usize;
-        for row in &mut pending {
-            if let Some(video) = enriched.get(&row.id) {
-                apply_enrichment(row, video);
-                enriched_count += 1;
-            }
-        }
-
-        // Videos before members: playlist_videos references videos, and the
-        // queue is consumed in order.
-        if !pending.is_empty() {
-            let _ = self.tx.send(V3DbAction::SaveVideos(pending)).await;
-        }
-        if !members.is_empty() {
-            let _ = self.tx.send(V3DbAction::SaveMembers(members)).await;
-        }
-
-        if collect_playlists {
+        if collect_playlists && complete {
             self.harvest_channel_playlists(&channel.id, playlist_limit)
                 .await?;
         }
 
         // Paging is exhaustive by construction, so completeness is known
         // rather than inferred from a count, as it is for yt-dlp.
-        let complete = !truncated;
         let _ = self
             .tx
             .send(V3DbAction::MarkSynced {
@@ -363,19 +484,30 @@ impl<C: YoutubeV3> V3App<C> {
             .await;
 
         eprintln!(
-            "[summary] v3 channel {}: {enriched_count} videos enriched, {} playlist links, \
-             {} pages{}",
+            "[summary] v3 channel {}: {videos_written} videos, {pages} pages{}",
             channel.id,
-            enriched_count,
-            pages,
             if complete {
                 " - complete"
             } else {
-                " - truncated, last_full_sync_at not updated"
+                " - incomplete, last_full_sync_at not updated"
             }
         );
 
-        Ok(())
+        Ok(ChannelRunReport {
+            channel_id: channel.id,
+            videos: videos_written,
+            pages,
+            resumed_from_page,
+            truncated,
+            stopped_by,
+        })
+    }
+
+    async fn resume_token(&self, channel_id: &str) -> anyhow::Result<Option<String>> {
+        // Read straight from the connection rather than through the queue: this
+        // token was written by a *previous* run, so it is already committed,
+        // and waiting on our own queue here would be circular.
+        self.db.harvest_resume_token(channel_id).await
     }
 
     async fn harvest_channel_playlists(&self, channel_id: &str, limit: u64) -> anyhow::Result<()> {
@@ -410,21 +542,22 @@ impl<C: YoutubeV3> V3App<C> {
         eprintln!("[summary] v3 playlists: {count} saved");
         Ok(())
     }
-
-    pub async fn shutdown(mut self) {
-        drop(self.tx);
-        if let Some(handle) = self.writer.take() {
-            let _ = handle.await;
-        }
-    }
 }
 
-/// Copies enrichment fields onto a row.
+/// Recovers the typed API error from an anyhow-wrapped one.
 ///
-/// The API returns `defaultLanguage` and `defaultAudioLanguage`; the schema has
-/// one column. Audio is the better fit because a video with spoken content
-/// and auto-captions still has no manual default language.
-fn apply_enrichment(row: &mut crate::models::youtube_v3::VideoRow, video: &VideoResource) {
+/// The client is generic over `YoutubeV3`, so its errors arrive as anyhow and
+/// the quota signal has to be dug back out to decide the exit code.
+fn to_v3_error(error: &anyhow::Error) -> V3Error {
+    error
+        .downcast_ref::<V3Error>()
+        .cloned()
+        .unwrap_or_else(|| V3Error::Transport {
+            message: format!("{error:#}"),
+        })
+}
+
+fn apply_enrichment(row: &mut VideoRow, video: &VideoResource) {
     let stats = video.statistics.clone().unwrap_or_default();
     row.duration_seconds = video
         .content_details

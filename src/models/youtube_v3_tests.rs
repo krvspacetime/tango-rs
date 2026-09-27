@@ -298,6 +298,33 @@ fn quota_exhaustion_is_distinguished_from_a_rejected_key() {
 }
 
 #[test]
+fn an_invalid_key_arriving_as_bad_request_is_still_a_key_error() {
+    // Observed live: an invalid key comes back as 400 with reason keyInvalid,
+    // not 403. Classifying by status alone reported it as "not found", which
+    // points the operator at the wrong problem entirely.
+    let body = br#"{"error":{"code":400,"message":"API key not valid.",
+        "errors":[{"reason":"keyInvalid","domain":"usageLimits"}]}}"#;
+    let classified = error::classify(400, body);
+    assert!(!classified.is_quota_exhausted());
+    assert!(
+        !classified.should_fall_back(),
+        "a bad key must not fall back"
+    );
+    assert!(
+        matches!(classified, error::V3Error::InvalidKey { .. }),
+        "expected InvalidKey, got {classified}"
+    );
+}
+
+#[test]
+fn daily_limit_is_treated_as_quota() {
+    let body = br#"{"error":{"errors":[{"reason":"dailyLimitExceeded"}]}}"#;
+    let classified = error::classify(403, body);
+    assert!(classified.is_quota_exhausted(), "got {classified}");
+    assert!(classified.should_fall_back());
+}
+
+#[test]
 fn unparseable_error_body_still_classifies_by_status() {
     let classified = error::classify(500, b"<html>gateway error</html>");
     assert!(matches!(classified, error::V3Error::Malformed { .. }));

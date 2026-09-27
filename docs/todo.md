@@ -24,7 +24,8 @@ end to end.** This document is the honest distance from that goal.
 | FTS columns in PostgreSQL | **Work** — verified with `ts_rank` |
 | FTS queryable from the app | **No search command exists** |
 | Data API v3 channel harvest | **Works** — ~60 videos in 3s, fills every channel statistic |
-| Automatic yt-dlp fallback on quota exhaustion | **No** — reported, not acted on |
+| Automatic yt-dlp fallback on quota exhaustion | **No** — reported, not acted on. Resume makes it survivable instead |
+| Resumable v3 harvests | **Works** — per-page commits + stored page token |
 | Schema bootstrap from repo | **Works** — versioned migrations, `tango-rs migrate` |
 | Migrations | **Versioned and reversible**, applied explicitly |
 | Automated tests | 31, over the v3 parsing layer |
@@ -321,27 +322,32 @@ are done; what follows is what remains.
    reports the same playlist id for the shorts and live tabs with indices
    restarting at 1, so membership is not fabricated for those. The v3 backend
    reports real positions and `playlist_item_id` for the uploads playlist.
-9. ~~Add a `search` subcommand.~~ **Still next.** Closes gap 2. Queries are
+1. ~~Add a `search` subcommand.~~ **Next.** Closes gap 2. Queries are
    already written up in [commands.md](commands.md#full-text-search). Keep it on
    Postgres FTS: `search.list` costs 100 units per call, a hundredth of the
    daily budget for one query.
-10. **Act on quota exhaustion.** `V3Error::should_fall_back` already identifies
-    the case where continuing on yt-dlp is right; nothing calls it yet.
-11. ~~Normalize `videos.duration`.~~ **Done.** Replaced with
-    `duration_seconds integer`, filled by both backends. See
-    [the note below](#duration-format) for the residual one-second difference.
-12. **Make failures observable.** Non-zero exit on requested failures. Closes
-    gaps 7 and 8, and makes every future bug visible instead of silent.
-13. **Add yt-dlp argument-construction fixtures.** The v3 parsing layer is now
-    covered by 31 tests; the yt-dlp path still has none, and a missing test is
-    why `--ies` went unnoticed for so long.
-14. **Add a migration runner and a `doctor` command.** Closes gap 16. The schema
-    is currently hand-migrated.
-15. **Port the key rotation registry.** `mayhem` rotates across several keys with
-    exhaustion tracking and reset times; tango-rs has a single key. This is what
-    makes the quota fallback practical rather than theoretical.
-16. **Decide the concurrency policy** for the yt-dlp path. Lower priority if v3
-    handles bulk harvests and yt-dlp stays on the incremental-update path.
+2. ~~Make harvests survivable.~~ **Done.** Each v3 page commits on its own and
+   the resume point is stored, so a quota-limited run continues instead of
+   restarting. Transient yt-dlp failures are retried; permanent ones fail
+   immediately; `--skip-existing` resumes a yt-dlp harvest.
+3. ~~Track completeness.~~ **Done.** `channels.last_full_sync_at` advances only
+   when every tab listing came back short of `--limit`. Under v3, paging is
+   exhaustive, so completeness is known rather than inferred.
+4. ~~Record uploads playlist membership.~~ **Done** for the videos tab. yt-dlp
+   reports the same playlist id for the shorts and live tabs with indices
+   restarting at 1, so membership is not fabricated for those. The v3 backend
+   reports real positions and `playlist_item_id`.
+5. ~~Populate real channel rows.~~ **Done for v3.** The Data API fills
+   `uploads_playlist_id`, `video_count`, `view_count`, and
+   `hidden_subscriber_count`, which yt-dlp cannot supply at all.
+6. ~~Multi-tab mode with per-tab limits.~~ **Done.** `--all-tabs` and repeated
+   `--tab`. A run that stops early says so.
+7. **Make failures observable on the yt-dlp path.** The v3 path now exits
+   non-zero on an API error; the yt-dlp path still exits `0` on a partial
+   failure. Closes gaps 7 and 8.
+8. **Add yt-dlp argument-construction fixtures.** The v3 parsing layer has 43
+   tests; the yt-dlp path has none, and a missing test is why `--ies` went
+   unnoticed for so long.
 
 ## Explicitly not planned yet
 

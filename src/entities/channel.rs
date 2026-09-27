@@ -22,6 +22,9 @@ pub struct Model {
     pub updated_at: DateTimeWithTimeZone,
     pub last_full_sync_at: Option<DateTimeWithTimeZone>,
     pub latest_published_at: Option<DateTimeWithTimeZone>,
+    /// playlistItems page token an interrupted v3 harvest should resume from.
+    /// NULL means there is nothing outstanding.
+    pub harvest_page_token: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

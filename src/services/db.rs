@@ -1,5 +1,6 @@
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QuerySelect,
+    ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, QueryFilter,
+    QuerySelect,
 };
 use std::collections::HashSet;
 use std::time::Instant;
@@ -171,6 +172,73 @@ impl DbService {
             .all(&self.db_conn)
             .await?;
         Ok(rows.into_iter().collect())
+    }
+
+    /// The page token an interrupted harvest should resume from, if any.
+    pub async fn harvest_resume_token(&self, channel_id: &str) -> anyhow::Result<Option<String>> {
+        let token = channel::Entity::find_by_id(channel_id.to_string())
+            .select_only()
+            .column(channel::Column::HarvestPageToken)
+            .into_tuple::<Option<String>>()
+            .one(&self.db_conn)
+            .await?;
+        Ok(token.flatten())
+    }
+
+    pub async fn set_harvest_resume_token(
+        &self,
+        channel_id: &str,
+        token: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+        channel::Entity::update_many()
+            .col_expr(
+                channel::Column::HarvestPageToken,
+                sea_orm::sea_query::Expr::value(token.map(|t| t.to_string())),
+            )
+            .col_expr(
+                channel::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now),
+            )
+            .filter(channel::Column::Id.eq(channel_id))
+            .exec(&self.db_conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Marks the given videos as having appeared in their channel's Shorts tab.
+    ///
+    /// Returns how many rows actually changed. Videos that were never harvested
+    /// are silently absent: the Data API has no Shorts tab, so this is the only
+    /// place that fact can come from, and a Short we have not harvested has
+    /// no row to mark.
+    pub async fn mark_videos_as_shorts(&self, ids: &[String]) -> anyhow::Result<u64> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let result = video::Entity::update_many()
+            .col_expr(
+                video::Column::SourceTab,
+                sea_orm::sea_query::Expr::value("shorts".to_string()),
+            )
+            .col_expr(
+                video::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(
+                    chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap()),
+                ),
+            )
+            .filter(video::Column::Id.is_in(ids.to_vec()))
+            // `source_tab <> 'shorts'` is NULL, not true, for a NULL column, so
+            // it would silently skip every unclassified video - which is
+            // exactly the set this command exists to fill in.
+            .filter(
+                Condition::any()
+                    .add(video::Column::SourceTab.is_null())
+                    .add(video::Column::SourceTab.ne("shorts")),
+            )
+            .exec(&self.db_conn)
+            .await?;
+        Ok(result.rows_affected)
     }
 
     /// Records that a channel has been completely harvested.

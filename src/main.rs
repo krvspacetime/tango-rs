@@ -1,5 +1,6 @@
 mod app;
 mod app_v3;
+mod categorize;
 mod cli;
 mod config;
 mod constants;
@@ -14,6 +15,7 @@ use crate::app_v3::V3App;
 use crate::cli::YoutubeBackendType;
 use crate::config::AppConfig;
 use crate::models::events::Event;
+use crate::services::db::DbService;
 use crate::services::youtube::v3::YoutubeV3Client;
 use crate::services::youtube::ytdlp::YtdlpBackend;
 
@@ -87,6 +89,38 @@ async fn run_migrate(config: &AppConfig, cmd: cli::MigrateCommand) -> anyhow::Re
     Ok(())
 }
 
+/// Marks a channel's Shorts.
+///
+/// Uses yt-dlp deliberately: the Data API cannot identify Shorts, so this is
+/// the only way to get the fact. Kept out of the harvest path so a v3 run
+/// never silently depends on yt-dlp.
+async fn run_categorize(config: &AppConfig, cmd: cli::CategorizeCommand) -> anyhow::Result<()> {
+    let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
+    let categorizer = crate::categorize::Categorizer::new(
+        std::sync::Arc::new(DbService::new(db)),
+        config.yt_dlp().to_path_buf(),
+    );
+    let report = categorizer.mark_shorts(&cmd.channel).await?;
+
+    if report.matched == 0 && report.listed > 0 {
+        // Nothing was categorisable, so the command did not do what it was
+        // asked. Exiting 0 here is how a caller learns nothing happened.
+        anyhow::bail!(
+            "none of the {} Shorts for {} are in the database yet - harvest the channel first",
+            report.listed,
+            cmd.channel
+        );
+    }
+
+    if report.marked == 0 && report.matched > 0 {
+        eprintln!(
+            "[categorize] all {} matched Shorts were already marked",
+            report.matched
+        );
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // 1. Load configuration
@@ -94,18 +128,18 @@ async fn main() -> anyhow::Result<()> {
 
     // 2. Parse CLI options using argh
     let args: cli::Args = argh::from_env();
+    let backend = args.backend;
 
-    // 3. Migrations do not go through the harvest dispatcher: they need a
-    //    database and nothing else.
-    if let cli::Subcommand::Migrate(cmd) = args.subcommand {
-        return run_migrate(&config, cmd).await;
-    }
+    // 3. Migrations and categorization do not go through the harvest
+    //    dispatcher: migrate needs only a database, categorize only yt-dlp.
+    let event = match args.subcommand {
+        cli::Subcommand::Migrate(cmd) => return run_migrate(&config, cmd).await,
+        cli::Subcommand::Categorize(cmd) => return run_categorize(&config, cmd).await,
+        other => Event::from(other),
+    };
 
-    // 4. Map subcommand structure to a runtime event
-    let event: Event = args.subcommand.into();
-
-    // 5. Instantiate the selected backend and dispatch the event
-    match args.backend {
+    // 4. Instantiate the selected backend and dispatch the event
+    match backend {
         YoutubeBackendType::V3 => {
             // Validated before any work starts: without a key every call would
             // fail identically, and a clear message beats a 403.
@@ -115,8 +149,7 @@ async fn main() -> anyhow::Result<()> {
 
             let db_conn = sea_orm::Database::connect(config.postgres_connection_string()).await?;
             let app = V3App::new(db_conn, client);
-            app.dispatch(event).await?;
-            app.shutdown().await;
+            app.run(event).await?;
         }
         YoutubeBackendType::Ytdlp => {
             let backend = YtdlpBackend::new(config.yt_dlp().to_path_buf());

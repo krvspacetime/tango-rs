@@ -375,6 +375,10 @@ currently live — is reported and skipped, and counts as complete:
 direct URL. Without it a Short and a normal upload are indistinguishable once
 stored.
 
+The v3 backend never writes it: the Data API has no Shorts tab, and guessing
+from duration or thumbnail aspect ratio would mislabel a 45-second landscape
+clip silently. Use `categorize` to fill it with the real answer.
+
 ```sql
 SELECT source_tab, count(*) FROM videos GROUP BY 1 ORDER BY 2 DESC;
 ```
@@ -383,6 +387,81 @@ Uploads playlist membership is recorded only for the `videos` tab. yt-dlp
 reports the *same* `playlist_id` for the shorts and live tabs but restarts
 `playlist_index` at 1 for each, so linking them would place a Short at position
 1 of the uploads playlist and corrupt the real ordering.
+
+### Mark Shorts
+
+```powershell
+cargo run -- categorize "@veritasium"
+```
+
+```
+[categorize] listing the Shorts tab for https://www.youtube.com/@veritasium
+[phase1] listing channel: https://www.youtube.com/@veritasium/shorts (limit=1000000)
+[phase1] finished listing in 9.24s. Found 87 entries
+[summary] @veritasium: 87 Shorts listed, 8 already harvested, 8 newly marked as shorts (10.6s)
+```
+
+The Data API has no Shorts tab - Shorts sit in the uploads playlist
+indistinguishable from ordinary uploads - so this is the only way to get the
+fact. It lists the Shorts tab with yt-dlp, which is **one flat call, not one
+per video**: the example above found all 87 Shorts in about nine seconds.
+
+Run it after a harvest. Shorts not yet in the database are reported rather than
+silently skipped:
+
+```text
+[categorize][note] 79 Short(s) are not in the database yet. Harvest the channel
+first, then run this again.
+```
+
+If nothing matched, the command exits non-zero rather than reporting success.
+
+It is deliberately **not** something a harvest triggers. A `--backend v3` run
+that silently shelled out to yt-dlp would make the backend choice a lie, hide a
+network cost, and surprise anyone running v3 precisely to avoid yt-dlp.
+
+### Resuming an interrupted harvest
+
+Each page of a v3 harvest commits on its own, and the page token to continue
+from is stored on the channel **after** that page is written. A run that stops
+- on exhausted quota, or a crash - leaves a token behind:
+
+```text
+[v3] page 1: 50 items, 50 enriched
+[v3] page 2: 50 items, 10 enriched (limit reached)
+[summary] v3 channel UCHnyfMqiRRG1u-2MsSQLbXA: 60 videos, 2 pages - incomplete
+[summary] stopped at the --limit with the channel still having more to give;
+          the resume token is stored, so re-running continues where this stopped
+```
+
+Re-running the same command continues from it:
+
+```text
+[v3] resuming an interrupted harvest from a stored page token
+[v3]   token: EAAaHlBUOkNESWlFRGhFUWpB...
+```
+
+A harvest that reaches the end of the playlist clears the token and sets
+`last_full_sync_at`. This is what makes a quota-limited full harvest finishable:
+without it, stopping at page 80 of 100 means re-spending the units for the
+first 80 on the next run.
+
+### Exit codes
+
+A v3 run that stops on an API error exits non-zero and says where it got to:
+
+```text
+Error: YouTube API quota exhausted (quotaexceeded): ...
+[summary] stopped after 42 page(s), 2100 video(s) written to channel UCH....
+Re-run the same command to continue from where it stopped.
+```
+
+A rejected API key is reported as such rather than as a missing channel, and
+does not suggest a fallback — retrying the same key on a slower backend would
+only be slower.
+
+The yt-dlp backend still exits 0 on a partial failure; assert on its `[summary]`
+lines instead.
 
 ### Retries
 

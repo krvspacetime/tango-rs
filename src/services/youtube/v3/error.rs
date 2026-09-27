@@ -79,29 +79,61 @@ struct ErrorBody {
     message: Option<String>,
     #[serde(default)]
     errors: Vec<ErrorDetail>,
+    /// Google's ErrorInfo. Observed in the wild to carry the actionable
+    /// reason (`API_KEY_INVALID`) while `errors[].reason` is only `badRequest`.
+    #[serde(default)]
+    details: Vec<ErrorDetail>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ErrorDetail {
     #[serde(default)]
     reason: Option<String>,
+    #[serde(rename = "errorCode", default)]
+    _error_code: Option<String>,
 }
 
 /// Reason codes meaning "out of quota" or "slow down" rather than "bad key".
-const QUOTA_REASONS: [&str; 3] = [
-    "quotaExceeded",
-    "rateLimitExceeded",
-    "userRateLimitExceeded",
+const QUOTA_REASONS: [&str; 5] = [
+    "quotaexceeded",
+    "ratelimitexceeded",
+    "userratelimitexceeded",
+    "dailylimitexceeded",
+    "dailylimitexceeded_unreg",
+];
+
+/// Reason codes meaning the key itself is wrong.
+///
+/// Checked by reason rather than by status, because the same condition arrives
+/// as 400 on some endpoints and 403 on others, and a bare 400 is otherwise a
+/// generic not-found. Compared lowercased, since `details[].reason` arrives
+/// upper snake case.
+const INVALID_KEY_REASONS: [&str; 4] = [
+    "keyinvalid",
+    "apikeynotvalid",
+    "api_key_invalid",
+    "forbidden",
 ];
 
 /// Extracts the reason from an error body, falling back to the HTTP status
 /// when the body is missing or unparseable.
+///
+/// `details[].reason` is preferred over `errors[].reason`: an invalid key
+/// arrives as 400 / `badRequest` in `errors` but `API_KEY_INVALID` in
+/// `details`, and only the latter distinguishes it from a genuinely malformed
+/// request. Lowercased so both spellings match the same comparison.
 pub fn reason_from_body(body: &[u8], status: u16) -> String {
     serde_json::from_slice::<ErrorEnvelope>(body)
         .ok()
         .and_then(|envelope| envelope.error)
-        .and_then(|error| error.errors.into_iter().next())
-        .and_then(|detail| detail.reason)
+        .and_then(|error| {
+            error
+                .details
+                .iter()
+                .chain(error.errors.iter())
+                .find_map(|detail| detail.reason.clone())
+        })
+        .map(|reason| reason.to_lowercase())
         .unwrap_or_else(|| format!("http {status}"))
 }
 
@@ -121,14 +153,21 @@ pub fn classify(status: u16, body: &[u8]) -> V3Error {
     let reason = reason_from_body(body, status);
     let message = message_from_body(body);
 
+    // Reason first. The same condition arrives under different status codes
+    // depending on the endpoint, and collapsing "your key is wrong" into
+    // "not found" sends the operator looking in the wrong place.
+    if QUOTA_REASONS.contains(&reason.as_str()) {
+        return V3Error::QuotaExceeded { reason, message };
+    }
+    if INVALID_KEY_REASONS.contains(&reason.as_str()) {
+        return V3Error::InvalidKey { reason, message };
+    }
+
     match status {
-        403 if QUOTA_REASONS.contains(&reason.as_str()) => {
-            V3Error::QuotaExceeded { reason, message }
-        }
         403 => V3Error::InvalidKey { reason, message },
-        // Not officially documented for this API, but it is what a proxy or
-        // the frontend returns when rate limiting, and treating it as a
-        // generic failure would lose the fallback signal.
+        // 429 is not officially documented for this API, but it is the status
+        // a proxy or the frontend returns when rate limiting, and treating it
+        // as a generic failure would lose the fallback signal.
         429 => V3Error::QuotaExceeded {
             reason: "rateLimitExceeded".to_string(),
             message,

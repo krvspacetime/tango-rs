@@ -38,6 +38,16 @@ pub enum Subcommand {
     Playlist(PlaylistCommand),
     Channel(ChannelCommand),
     Migrate(MigrateCommand),
+    Categorize(CategorizeCommand),
+}
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "categorize")]
+/// Mark a channel's Shorts, which only yt-dlp can identify.
+pub struct CategorizeCommand {
+    #[argh(positional)]
+    /// channel handle, UC... id, or channel URL.
+    pub channel: String,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -151,8 +161,11 @@ pub struct ChannelCommand {
 impl From<Subcommand> for Event {
     fn from(sub: Subcommand) -> Self {
         match sub {
-            // Migration is not a harvest event; it is handled before dispatch.
-            Subcommand::Migrate(_) => unreachable!("migrate is dispatched directly"),
+            // Migration and categorize are not harvest events; both are
+            // dispatched directly.
+            Subcommand::Migrate(_) | Subcommand::Categorize(_) => {
+                unreachable!("handled before dispatch")
+            }
             Subcommand::Video(cmd) => Event::HarvestVideo {
                 url: cmd.url,
                 output: cmd.output,

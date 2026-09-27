@@ -195,6 +195,20 @@ first full harvest; yt-dlp handles incremental refreshes and takes over when
 the daily quota is spent. The full comparison is in
 [docs/commands.md](docs/commands.md#backends).
 
+Each v3 page commits on its own and the resume point is stored on the channel,
+so a run that stops on exhausted quota continues where it left off instead of
+re-spending the units for pages already written. A rejected API key exits
+non-zero and says so, rather than looking like a missing channel.
+
+```powershell
+cargo run -- categorize "@example"
+```
+
+Marks a channel's Shorts. The Data API cannot tell a Short from an ordinary
+upload, so this lists the channel's Shorts tab with yt-dlp — one flat call, not
+one per video — and records the answer. Run it after a harvest. See
+[docs/commands.md](docs/commands.md#mark-shorts).
+
 ## Harvest a video
 
 ```powershell
@@ -338,9 +352,10 @@ recorded fixtures.
 
 Beyond the status note at the top:
 
-- **Exit codes are unreliable.** The process nearly always exits `0`, even when
-  extraction or persistence failed. Each run prints `[summary]` lines with
-  harvested, failed, and skipped counts — assert on those rather than on `$?`.
+- **Exit codes are unreliable on the yt-dlp path.** The process nearly always
+  exits `0`, even when extraction or persistence failed. Each run prints
+  `[summary]` lines with harvested, failed, and skipped counts — assert on those
+  rather than on `$?`. The v3 path does exit non-zero on an API error.
 - **Extraction is sequential.** Each video is a separate subprocess at roughly
   10-17s, bounded by a 120s timeout and retried up to 3 times. That is fine for
   incremental updates, which re-fetch a known set; a first full harvest of a

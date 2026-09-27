@@ -23,6 +23,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_000001_create_schema::Migration),
             Box::new(m20260101_000002_channel_metadata_and_source_tab::Migration),
             Box::new(m20260101_000003_duration_seconds::Migration),
+            Box::new(m20260101_000004_resumable_harvests::Migration),
         ]
     }
 }
@@ -61,3 +62,4 @@ pub async fn pending(db: &sea_orm::DatabaseConnection) -> Result<Vec<String>, Db
 pub mod m20260101_000001_create_schema;
 pub mod m20260101_000002_channel_metadata_and_source_tab;
 pub mod m20260101_000003_duration_seconds;
+pub mod m20260101_000004_resumable_harvests;
