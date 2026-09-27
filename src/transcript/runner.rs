@@ -76,6 +76,13 @@ pub struct TranscriptReport {
     /// Fetches a `--dry-run` would make. Counted rather than listed, because
     /// each one is already reported on its own line as the run reaches it.
     pub planned: u64,
+    // Wall time by phase, in seconds. A run against a remote database is
+    // dominated by something other than YouTube, and without this the summary
+    // cannot say what. Measured 2026-09-28 over 50 videos: 265s of yt-dlp,
+    // 35s of HTTP, and roughly 1000s of database writes.
+    pub discovery_seconds: f64,
+    pub fetch_seconds: f64,
+    pub store_seconds: f64,
 }
 
 fn watch_url(video_id: &str) -> String {
@@ -170,6 +177,7 @@ impl TranscriptRunner {
                     );
                     return;
                 }
+                let discovery = Instant::now();
                 match self
                     .backend
                     .subtitle_availability(&watch_url(&target.id))
@@ -177,6 +185,7 @@ impl TranscriptRunner {
                 {
                     Ok(found) => {
                         report.discovered += 1;
+                        report.discovery_seconds += discovery.elapsed().as_secs_f64();
                         if let Err(e) = self.db.save_subtitle_availability(&target.id, &found).await
                         {
                             eprintln!(
@@ -291,16 +300,21 @@ impl TranscriptRunner {
             .map(|t| t.url.clone());
 
         let vtt = match stored {
-            Some(url) => match fetch_caption(&url).await {
-                Ok(vtt) => vtt,
-                Err(e) if is_recoverable(&e) => {
-                    eprintln!(
-                        "[transcript] {video_id}: stored {lang} URL unusable ({e}); rediscovering"
-                    );
-                    self.rediscover(video_id, lang, source, report).await?
+            Some(url) => {
+                let started = Instant::now();
+                let outcome = fetch_caption(&url).await;
+                report.fetch_seconds += started.elapsed().as_secs_f64();
+                match outcome {
+                    Ok(vtt) => vtt,
+                    Err(e) if is_recoverable(&e) => {
+                        eprintln!(
+                            "[transcript] {video_id}: stored {lang} URL unusable ({e}); rediscovering"
+                        );
+                        self.rediscover(video_id, lang, source, report).await?
+                    }
+                    Err(e) => return Err(anyhow::anyhow!("{e}")),
                 }
-                Err(e) => return Err(anyhow::anyhow!("{e}")),
-            },
+            }
             // A row written before URLs were stored, or one whose payload had
             // no WebVTT for this track. A signed URL cannot be synthesised, so
             // discovery is the only way to get one.
@@ -313,10 +327,12 @@ impl TranscriptRunner {
         }
         let document = deduplicate_blocks(&cues.iter().map(|c| c.text.clone()).collect::<Vec<_>>());
 
+        let started = Instant::now();
         self.db
             .save_transcript(video_id, lang, source.as_str(), &cues, &document)
             .await?;
         let _ = self.db.set_transcript_status(video_id, "fetched").await;
+        report.store_seconds += started.elapsed().as_secs_f64();
         Ok(cues.len())
     }
 
@@ -330,11 +346,13 @@ impl TranscriptRunner {
         report: &mut TranscriptReport,
     ) -> anyhow::Result<String> {
         report.discovered += 1;
+        let started = Instant::now();
         let availability = self
             .backend
             .subtitle_availability(&watch_url(video_id))
             .await
             .map_err(|e| anyhow::anyhow!("discovery failed for {video_id}: {e:#}"))?;
+        report.discovery_seconds += started.elapsed().as_secs_f64();
         let _ = self
             .db
             .save_subtitle_availability(video_id, &availability)
@@ -352,9 +370,12 @@ impl TranscriptRunner {
                 )
             })?;
 
-        fetch_caption(&url)
+        let fetch_started = Instant::now();
+        let vtt = fetch_caption(&url)
             .await
-            .map_err(|e| anyhow::anyhow!("{e}"))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        report.fetch_seconds += fetch_started.elapsed().as_secs_f64();
+        Ok(vtt)
     }
 
     fn report(&self, report: &TranscriptReport, elapsed: std::time::Duration) {
@@ -375,6 +396,16 @@ impl TranscriptRunner {
             report.failed,
             elapsed
         );
+        // Broken out because the total does not say what it is made of, and a
+        // slow run against a remote database is usually not slow where you
+        // would guess. A run that is mostly `store` is the database, not
+        // YouTube, and no amount of yt-dlp tuning will move it.
+        if report.fetched > 0 || report.discovered > 0 {
+            eprintln!(
+                "[timing] yt-dlp {:.1}s, http {:.1}s, database {:.1}s (of {:.1?} total)",
+                report.discovery_seconds, report.fetch_seconds, report.store_seconds, elapsed
+            );
+        }
     }
 }
 
