@@ -91,10 +91,45 @@ impl<C: YoutubeV3> V3App<C> {
             Event::HarvestChannel {
                 url,
                 limit,
+                tab,
+                all_tabs,
                 collect_playlists,
                 playlist_limit,
+                collect_videos,
+                skip_existing,
+                skip_channel_refresh,
                 ..
             } => {
+                // The Data API has no notion of a channel tab, and several
+                // yt-dlp flags have no v3 equivalent. Saying nothing would let
+                // a run look complete while quietly doing a fraction of what
+                // was asked.
+                if all_tabs || !tab.is_empty() {
+                    eprintln!(
+                        "[v3][warn] --tab and --all-tabs are ignored: the Data API has no \
+                         channel tabs. This run covers the uploads playlist only. Use \
+                         --backend ytdlp to harvest shorts and live."
+                    );
+                }
+                if collect_videos {
+                    eprintln!(
+                        "[v3][warn] --collect-videos is ignored: playlist member videos are not \
+                         harvested by this backend yet. The playlists themselves are still saved."
+                    );
+                }
+                if skip_existing {
+                    eprintln!(
+                        "[v3][warn] --skip-existing is ignored: the v3 path always re-fetches. \
+                         Re-running is cheap, so resume is not needed on this path."
+                    );
+                }
+                if skip_channel_refresh {
+                    eprintln!(
+                        "[v3][warn] --skip-channel-refresh is ignored: the channel lookup is what \
+                         supplies uploads_playlist_id, so it is not optional here."
+                    );
+                }
+
                 self.harvest_channel(&url, limit, collect_playlists, playlist_limit)
                     .await
             }
