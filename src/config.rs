@@ -1,14 +1,10 @@
-use anyhow::{anyhow, Result};
+use crate::constants::{DEFAULT_DB_HOST, DEFAULT_YTDLP};
+use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
-use crate::constants::{DEFAULT_YTDLP, DEFAULT_DB_HOST};
 
-
+/// Assembled from `DB_URL` or from the individual `DB_*` settings. Only the
+/// finished URL is needed downstream, so the individual parts are not exposed.
 pub struct AppConfig {
-    db_username: String,
-    db_password: Option<String>,
-    db_name: String,
-    db_host: String,
-    db_port: Option<u16>,
     db_url: String,
     yt_dlp: PathBuf,
 }
@@ -48,34 +44,9 @@ impl AppConfig {
         };
 
         Ok(Self {
-            db_username,
-            db_password,
-            db_name,
-            db_host,
-            db_port,
             db_url,
             yt_dlp: resolve_ytdlp().unwrap_or_else(|_| PathBuf::from(DEFAULT_YTDLP)),
         })
-    }
-
-    pub fn db_username(&self) -> &str {
-        &self.db_username
-    }
-
-    pub fn db_password(&self) -> Option<&str> {
-        self.db_password.as_deref()
-    }
-
-    pub fn db_name(&self) -> &str {
-        &self.db_name
-    }
-
-    pub fn db_host(&self) -> &str {
-        &self.db_host
-    }
-
-    pub fn db_port(&self) -> Option<u16> {
-        self.db_port
     }
 
     pub fn postgres_connection_string(&self) -> &str {

@@ -174,21 +174,30 @@ buffered in memory.
 ### Harvest a channel
 
 ```powershell
-cargo run -- channel "https://www.youtube.com/@example" --limit 10 --output channel-videos.json
-cargo run -- channel "https://www.youtube.com/@example" --tab shorts --limit 10
+# One tab.
+cargo run -- channel "https://www.youtube.com/@example" --limit 10
+
+# Several tabs, ten from each.
+cargo run -- channel "https://www.youtube.com/@example" --tab videos --tab shorts --limit 10
+
+# All four tabs in one run.
+cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 10
+
+# Playlists, and their videos.
 cargo run -- channel "https://www.youtube.com/@example" `
-  --limit 10 --collect-playlists --playlist-limit 3 --collect-videos --video-limit 10
+  --all-tabs --limit 10 --collect-videos --video-limit 10
 ```
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `--limit` | `5` | Hard cap; forwarded to yt-dlp as `--playlist-end` |
-| `--tab` | `videos` | `videos`, `shorts`, `live` |
-| `--collect-playlists` | off | |
+| `--limit` | `5` | Hard cap; forwarded to yt-dlp as `--playlist-end`. **Per tab.** |
+| `--tab` | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeatable. |
+| `--all-tabs` | off | All four tabs in one run |
+| `--collect-playlists` | off | Equivalent to adding `playlists` to the tab list |
 | `--playlist-limit` | `5` | |
 | `--collect-videos` | off | Videos per discovered playlist |
 | `--video-limit` | `5` | |
-| `--output` | none | Opt-in. A bare filename lands in `out/` |
+| `--output` | none | Opt-in. Per-tab files when several tabs are harvested. |
 
 ### Harvest a playlist
 
@@ -284,9 +293,10 @@ Beyond the status note at the top:
 - **Extraction is sequential.** Each video is a separate subprocess at roughly
   10-17s, and each is now bounded by a 120s timeout.
 - **No unbounded mode.** `--limit` is always applied, and a truncated run is not
-  reported as truncated.
-- **One tab per run.** There is no multi-tab mode; `posts`, `community`, and
-  `about` are not implemented.
+  reported as truncated. `--all-tabs` covers every tab, but not every video
+  within a tab.
+- **Four of seven tabs.** `videos`, `shorts`, `live`, and `playlists` are
+  harvestable in one run. `posts`, `community`, and `about` are not implemented.
 - **No retries and no resume.** A transient failure skips that video for the
   run, and re-running re-fetches everything.
 - **No migrations.** The schema is a single SQL file with no version tracking.

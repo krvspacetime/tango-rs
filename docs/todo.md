@@ -10,23 +10,25 @@ end to end.** This document is the honest distance from that goal.
 
 | Capability | State |
 | --- | --- |
-| Compiles | Yes, 9 warnings |
+| Compiles | Yes, zero warnings in `src/` |
 | `video` harvest end to end | **Works** |
 | `channel` uploads/shorts/live tab | **Works** (bounded by `--limit`) |
-| `channel --collect-playlists` | **Broken** — blocks the goal |
-| `playlist` command | **Broken** — blocks the goal |
+| Multiple tabs in one run | **Works** — repeated `--tab` or `--all-tabs`, limits per tab |
+| `channel --collect-playlists` | **Works** |
+| `playlist` command | **Works** |
 | Channel public metadata (stats, handle) | **Not collected at all** |
-| "All" data in one run | **Not possible** — no unbounded mode, no multi-tab |
 | Uploads playlist membership | **Not recorded** |
 | FTS columns in PostgreSQL | **Work** — verified with `ts_rank` |
 | FTS queryable from the app | **No search command exists** |
-| Schema bootstrap from repo | **Worked once the docs were fixed** — was documented as impossible |
+| Schema bootstrap from repo | **Works** — executable, idempotent, documented |
 | Migrations | None |
 | Automated tests | None |
+| Resumable / retrying harvests | **No** |
 
-The project is roughly at the "single video and channel tab" milestone. The
-distance to the goal is dominated by one one-line bug, one missing feature
-(no search), and one missing capability (channel metadata).
+The project now harvests every supported tab of a channel in one command and
+persists the result. What remains is knowing *when a channel is complete*,
+knowing the channel's own metadata, and being able to search what was
+collected.
 
 ## Verified working
 
@@ -78,18 +80,18 @@ collected in [commands.md](commands.md#full-text-search).
 
 ### 3. "All" is not expressible — P0 for the goal
 
-`--limit` is mandatory, forwarded to yt-dlp as `--playlist-end={limit}`, and
-also used to truncate. There is no `--all`, no unbounded mode, and no way to
-harvest a channel's full history without guessing a large number by hand.
+**Partly resolved.** `--tab` is now repeatable and `--all-tabs` covers
+`videos`, `shorts`, `live`, and `playlists` in one run, with every limit applied
+per tab. One command now harvests the whole channel surface.
 
-Worse, there is no multi-tab mode. Covering a channel's public surface means
-one run per tab (`videos`, `shorts`, `live`, `playlists`), and `posts`,
-`community`, and `about` are not implemented at all. `about` is where
-channel-level statistics live, which compounds gap 4.
+What remains: there is no `--all` within a tab, so covering a channel's full
+back catalogue still means picking a large `--limit` by hand. And nothing
+records whether a run was truncated, so a harvest that stopped at 5 items looks
+identical to a channel with 5 videos. `posts`, `community`, and `about` remain
+unimplemented.
 
 The `--limit`/`--playlist-end` design also conflates "stop after N" with
-"fetch N", and nothing records whether a run was truncated. A harvest that
-silently stopped at 5 items looks identical to a channel with 5 videos.
+"fetch N", and a truncated run is not reported as truncated.
 
 ### 4. Channel rows are stubs, so channel public data is never collected — P0 for the goal
 
@@ -268,29 +270,33 @@ would paper over this until real migrations exist.
 
 ## Suggested order
 
-Ordered by ratio of goal-progress to effort, not by severity alone.
+Ordered by ratio of goal-progress to effort, not by severity alone. Items 1-4
+are done; what follows is what remains.
 
-1. **Fix `--ies` in `extract_playlist_metadata`.** One line. Unblocks playlists
-   and `channel --collect-playlists`.
-2. **Add a `search` subcommand.** Closes gap 2. Queries are already written up
-   in [commands.md](commands.md#full-text-search).
-3. **Populate real channel rows.** One `/about` fetch per channel run, upserted
-   over the stub. Closes gap 4 and supplies `handle` and `uploads_playlist_id`.
-4. **Record uploads playlist membership.** Fixes the discard in
+1. ~~Fix `--ies` in `extract_playlist_metadata`.~~ **Done.**
+2. ~~Add a `search` subcommand.~~ **Next.** Closes gap 2. Queries are already
+   written up in [commands.md](commands.md#full-text-search).
+3. ~~Populate real channel rows.~~ One `/about` fetch per channel run,
+   upserted over the stub. Closes gap 4 and supplies `handle` and
+   `uploads_playlist_id`.
+4. ~~Record uploads playlist membership.~~ Fixes the discard in
    `VideoRecord -> ActiveModel` and writes `playlist_videos` for channel runs.
    Closes gap 5.
-5. **Add `--all` and a multi-tab mode, and record truncation.** Closes gap 3.
-   A run that stops early must say so.
-6. **Make failures observable.** Non-zero exit on requested failures, a
-   per-run summary, yt-dlp stderr captured and surfaced. Closes gaps 7 and 8,
-   and makes every future bug visible instead of silent.
-7. **Add the fixture tests for yt-dlp argument construction and JSON parsing.**
+5. ~~Add a multi-tab mode with per-tab limits.~~ **Done.** `--all-tabs` and
+   repeated `--tab`. A run that stops early must still say so.
+6. **Make harvests survivable.** Retries on transient failure, and skip
+   videos already collected so a re-run resumes instead of restarting. At
+   10-17s per video this is what makes a real channel finishable.
+7. **Track completeness.** Populate `channels.last_full_sync_at` so you can
+   answer "have I fully harvested this channel?" — the actual requirement
+   behind "all public data".
+8. **Make failures observable.** Non-zero exit on requested failures. Closes
+   gaps 7 and 8, and makes every future bug visible instead of silent.
+9. **Add the fixture tests for yt-dlp argument construction and JSON parsing.**
    Closes gap 15 and prevents a repeat of gap 1.
-8. **Add real migrations plus a `doctor` command.** Closes gap 16.
-9. **Decide the concurrency policy** and implement it with backoff and rate
-   limiting. Closes gap 12.
-10. **Clean up the build warnings.** Closes gap 17. Trivial, do it early so the
-    remaining signal is clean.
+10. **Add real migrations plus a `doctor` command.** Closes gap 16.
+11. **Decide the concurrency policy** and implement it with backoff and rate
+    limiting. Closes gap 12.
 
 ## Explicitly not planned yet
 

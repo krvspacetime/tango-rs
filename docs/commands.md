@@ -145,7 +145,7 @@ cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID" `
 Extracts a channel tab, and optionally its playlists and their videos.
 
 ```text
-tango-rs channel <url> [--limit <n>] [--tab <tab>]
+tango-rs channel <url> [--limit <n>] [--tab <tab>]... [--all-tabs]
                  [--collect-playlists] [--playlist-limit <n>]
                  [--collect-videos] [--video-limit <n>]
                  [--output <path>]
@@ -154,28 +154,49 @@ tango-rs channel <url> [--limit <n>] [--tab <tab>]
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `<url>` | positional | — | Handle, `/channel/UC…`, `/c/…`, or `/user/…`. |
-| `--limit` | integer | `5` | Passed to yt-dlp as `--playlist-end` and used to truncate. Bounds the whole run. |
-| `--tab` | string | `videos` | Intended values: `videos`, `shorts`, `live`. Passed through to yt-dlp. |
-| `--collect-playlists` | switch | off | Lists the channel's `playlists` tab. |
+| `--limit` | integer | `5` | Passed to yt-dlp as `--playlist-end` and used to truncate. **Applies per tab.** |
+| `--tab` | string, repeatable | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeat for several. |
+| `--all-tabs` | switch | off | `videos`, `shorts`, `live`, `playlists` in one run. |
+| `--collect-playlists` | switch | off | Equivalent to adding `playlists` to the tab list. |
 | `--playlist-limit` | integer | `5` | Caps playlists discovered. |
 | `--collect-videos` | switch | off | Collects videos from each discovered playlist. |
 | `--video-limit` | integer | `5` | Caps videos per playlist. |
-| `--output` | path | none | Opt-in. Channel-tab video records only. |
+| `--output` | path | none | Opt-in. Per-tab files when several tabs are harvested. |
 
 ```powershell
-# Basic: up to 10 entries from the uploads tab.
-cargo run -- channel "https://www.youtube.com/@example" --limit 10 --output channel-videos.json
+# One tab, ten videos.
+cargo run -- channel "https://www.youtube.com/@example" --limit 10
 
-# A different tab.
-cargo run -- channel "https://www.youtube.com/@example" --tab shorts --limit 10
+# Two specific tabs, ten from each.
+cargo run -- channel "https://www.youtube.com/@example" --tab videos --tab shorts --limit 10
 
-# Playlists, and their videos.
+# Everything, ten per tab.
+cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 10
+
+# Playlists and their member videos.
 cargo run -- channel "https://www.youtube.com/@example" `
-  --limit 10 `
-  --collect-playlists --playlist-limit 3 `
-  --collect-videos --video-limit 10 `
-  --output channel-videos.json
+  --all-tabs --limit 10 --collect-videos --video-limit 10
 ```
+
+### Multiple tabs
+
+`--tab` may be repeated, or `--all-tabs` selects all four. **Every limit is
+per tab**, so `--all-tabs --limit 10` collects ten videos from the uploads tab,
+ten shorts, ten live streams, and up to ten playlists. It is not a shared
+budget.
+
+Each tab reports its own summary:
+
+```text
+[event] handling HarvestChannel for: ... (tabs: videos, shorts, limit 10 per tab)
+[summary] tab videos: 10 harvested, 0 failed
+[summary] tab shorts: 10 harvested, 0 failed
+```
+
+`--tab` wins if both `--tab` and `--all-tabs` are given, with a warning.
+Unrecognised tab names are reported and ignored rather than being concatenated
+into a malformed URL, so `--tab shorts,videos` is rejected with a message
+instead of silently requesting a nonsense page.
 
 ### URL normalization
 
@@ -187,18 +208,15 @@ tab is left alone. Note that `--collect-playlists` always queries the
 
 ### Tab coverage
 
-Only one tab is harvested per run. There is no `--all-tabs` mode, so covering a
-channel's full public surface means running once per tab:
-
-| Tab | URL suffix | Harvestable? |
-| --- | --- | --- |
-| Uploads | `/videos` | Yes |
-| Shorts | `/shorts` | Yes |
-| Live | `/live` | Yes |
-| Playlists | `/playlists` | Only via `--collect-playlists`, and currently broken |
-| Posts | `/posts` | Not implemented |
-| Community | `/community` | Not implemented |
-| About | `/about` | Not implemented — this is where channel-level stats live |
+| Tab | Harvestable? |
+| --- | --- |
+| Uploads (`/videos`) | Yes |
+| Shorts (`/shorts`) | Yes |
+| Live (`/live`) | Yes, but the listing is slow |
+| Playlists (`/playlists`) | Yes — discovered, and their videos with `--collect-videos` |
+| Posts (`/posts`) | Not implemented |
+| Community (`/community`) | Not implemented |
+| About (`/about`) | Not implemented — this is where channel-level stats live |
 
 ### Channel rows are stubs
 
@@ -228,14 +246,18 @@ SELECT count(*) FROM playlist_videos;  -- 0
 
 ### Output semantics
 
-`--output` is opt-in and receives **only** the channel-tab video records. Videos
-harvested from discovered playlists are written to the database but not
-snapshotted; they previously all shared a single hardcoded `playlists_tmp.json`
-that each playlist overwrote.
+`--output` is opt-in. A single-tab run uses the path exactly as given. A
+multi-tab run writes one file per tab so they cannot overwrite each other:
 
-A bare filename is placed in the dedicated `out/` directory, which is created on
-demand. A path that already contains a separator, or an absolute path, is used
-exactly as given.
+```text
+--output out/harvest.json  ->  out/harvest-videos.json
+                              out/harvest-shorts.json
+                              out/harvest-live.json
+```
+
+A bare filename resolves to the `out/` directory, created on demand. Videos
+harvested from discovered playlists are written to the database but not
+snapshotted.
 
 ## Full-text search
 
@@ -409,12 +431,10 @@ SELECT count(*) FROM videos v JOIN channels c ON c.id = v.channel_id WHERE c.tit
 cargo run -- channel "https://www.youtube.com/@example" --limit 20 --output channel-videos.json
 ```
 
-**Cover every harvestable tab** — one run each, since there is no multi-tab mode:
+**Cover every harvestable tab** in one run:
 
 ```powershell
-foreach ($tab in @("videos", "shorts", "live")) {
-  cargo run -- channel "https://www.youtube.com/@example" --tab $tab --limit 50
-}
+cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 10
 ```
 
 **Search what you harvested** — there is no command, so use `psql`:

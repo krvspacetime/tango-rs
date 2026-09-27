@@ -14,15 +14,14 @@ pub enum Event {
     HarvestChannel {
         url: String,
         limit: u64,
-        tab: String,
+        /// Requested tabs, empty when the default should apply.
+        tab: Vec<String>,
+        all_tabs: bool,
         collect_playlists: bool,
         playlist_limit: u64,
         collect_videos: bool,
         video_limit: u64,
         output: Option<String>,
-    },
-    SaveToDatabase {
-        records: Vec<VideoRecord>,
     },
 }
 

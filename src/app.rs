@@ -12,6 +12,92 @@ use crate::services::db::DbService;
 use crate::services::youtube::backend::YoutubeBackend;
 use crate::services::youtube::subtitle::inspect_subtitles;
 
+/// Every tab a channel run can harvest. `playlists` is the odd one out: it
+/// yields playlists rather than videos.
+const ALL_TABS: [&str; 4] = ["videos", "shorts", "live", "playlists"];
+
+#[derive(Clone, Copy)]
+struct HarvestChannelArgs<'a> {
+    url: &'a str,
+    limit: u64,
+    tab: &'a [String],
+    all_tabs: bool,
+    collect_playlists: bool,
+    playlist_limit: u64,
+    collect_videos: bool,
+    video_limit: u64,
+    output: Option<&'a str>,
+}
+
+/// Works out which tabs a channel run should cover.
+///
+/// An explicit `--tab` wins over `--all-tabs`, and `--collect-playlists` is the
+/// legacy way of adding the playlists tab. `--limit` applies per tab, so
+/// `--all-tabs --limit 10` collects ten from each rather than ten in total.
+fn resolve_tabs(requested: &[String], all_tabs: bool, collect_playlists: bool) -> Vec<String> {
+    let mut tabs: Vec<String> = if !requested.is_empty() {
+        if all_tabs {
+            eprintln!("[channel][warn] --tab given, ignoring --all-tabs");
+        }
+        requested.to_vec()
+    } else if all_tabs {
+        ALL_TABS.iter().map(|t| t.to_string()).collect()
+    } else {
+        vec!["videos".to_string()]
+    };
+
+    if collect_playlists && !tabs.iter().any(|t| t == "playlists") {
+        tabs.push("playlists".to_string());
+    }
+
+    // Drop unrecognised tabs rather than concatenating them onto the channel
+    // URL, which is how a stray comma turns into a malformed request.
+    let unknown: Vec<&str> = tabs
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !ALL_TABS.contains(t))
+        .collect();
+    if !unknown.is_empty() {
+        eprintln!(
+            "[channel][warn] ignoring unrecognised tab(s): {} - expected one of {}",
+            unknown.join(", "),
+            ALL_TABS.join(", ")
+        );
+    }
+    tabs.retain(|t| ALL_TABS.contains(&t.as_str()));
+
+    tabs
+}
+
+/// Gives each tab its own snapshot file when a run covers more than one.
+///
+/// A single-tab run uses the path exactly as given, so existing scripts are
+/// unaffected. `out/foo.json` across three tabs becomes `out/foo-videos.json`,
+/// `out/foo-shorts.json`, and so on, so a tab never silently overwrites another.
+fn tab_scoped_output(output: &str, tab: &str, multi: bool) -> anyhow::Result<String> {
+    if !multi {
+        return Ok(output.to_string());
+    }
+
+    let path = Path::new(output);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "harvest".to_string());
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+
+    Ok(match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent
+            .join(format!("{stem}-{tab}{ext}"))
+            .to_string_lossy()
+            .to_string(),
+        _ => format!("{stem}-{tab}{ext}"),
+    })
+}
+
 pub struct App<B: YoutubeBackend> {
     backend: B,
     tx: Sender<DbAction>,
@@ -79,28 +165,25 @@ impl<B: YoutubeBackend> App<B> {
                 url,
                 limit,
                 tab,
+                all_tabs,
                 collect_playlists,
                 playlist_limit,
                 collect_videos,
                 video_limit,
                 output,
             } => {
-                self.handle_harvest_channel(
-                    &url,
+                self.handle_harvest_channel(HarvestChannelArgs {
+                    url: &url,
                     limit,
-                    &tab,
+                    tab: &tab,
+                    all_tabs,
                     collect_playlists,
                     playlist_limit,
                     collect_videos,
                     video_limit,
-                    output.as_deref(),
-                )
+                    output: output.as_deref(),
+                })
                 .await?;
-            }
-            Event::SaveToDatabase { records } => {
-                for record in records {
-                    let _ = self.tx.send(DbAction::SaveVideo(record)).await;
-                }
             }
         }
         Ok(())
@@ -229,25 +312,48 @@ impl<B: YoutubeBackend> App<B> {
         Ok(())
     }
 
-    async fn handle_harvest_channel(
+    async fn handle_harvest_channel(&self, args: HarvestChannelArgs<'_>) -> anyhow::Result<()> {
+        let tabs = resolve_tabs(args.tab, args.all_tabs, args.collect_playlists);
+
+        eprintln!(
+            "[event] handling HarvestChannel for: {} (tabs: {}, limit {} per tab)",
+            args.url,
+            tabs.join(", "),
+            args.limit
+        );
+
+        let multi = tabs.len() > 1;
+
+        for tab in &tabs {
+            if tab == "playlists" {
+                self.harvest_channel_playlists(args).await?;
+            } else {
+                let tab_output = args
+                    .output
+                    .map(|o| tab_scoped_output(o, tab, multi))
+                    .transpose()?;
+                self.harvest_channel_tab(args.url, args.limit, tab, tab_output.as_deref())
+                    .await?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Harvests one video-bearing channel tab: videos, shorts, or live.
+    async fn harvest_channel_tab(
         &self,
         url: &str,
         limit: u64,
         tab: &str,
-        collect_playlists: bool,
-        playlist_limit: u64,
-        collect_videos: bool,
-        video_limit: u64,
         output: Option<&str>,
     ) -> anyhow::Result<()> {
-        eprintln!("[event] handling HarvestChannel for: {}", url);
         let mut records = Vec::new();
         // Tracked separately from `records`, which only grows when a snapshot
         // was requested.
         let mut harvested = 0usize;
         let mut failed = 0usize;
 
-        // Step 1: Harvest the selected channel tab
         let mut entries = self.backend.extract_channel(url, limit, tab).await?;
         entries.truncate(limit as usize);
         let total = entries.len();
@@ -290,57 +396,59 @@ impl<B: YoutubeBackend> App<B> {
             }
         }
 
-        eprintln!("[summary] channel tab: {harvested} harvested, {failed} failed");
-
-        // Step 2: Opt-in playlist harvesting
-        if collect_playlists {
-            match self
-                .backend
-                .extract_channel_playlists(url, playlist_limit)
-                .await
-            {
-                Ok(mut playlists) => {
-                    playlists.truncate(playlist_limit as usize);
-                    let mut skipped = 0usize;
-                    for playlist in playlists {
-                        // A single unparseable playlist id must not abort the
-                        // whole channel harvest. Some channels return ids the
-                        // extractor cannot resolve, and losing everything after
-                        // one of those is far worse than skipping it.
-                        if let Err(e) = self
-                            .handle_harvest_playlist(
-                                &format!("https://www.youtube.com/playlist?list={}", playlist.id),
-                                collect_videos,
-                                video_limit,
-                                // Nested playlist videos are persisted but not
-                                // snapshotted; they previously shared a single
-                                // hardcoded temp file that each playlist
-                                // overwrote.
-                                None,
-                            )
-                            .await
-                        {
-                            skipped += 1;
-                            eprintln!(
-                                "[channel-playlists][warn] skipping playlist {}: {e:#}",
-                                playlist.id
-                            );
-                        }
-                    }
-                    if skipped > 0 {
-                        eprintln!("[summary] playlists: {skipped} skipped");
-                    }
-                }
-                Err(e) => eprintln!("[channel-playlists][error] failed to list playlists: {e:#}"),
-            }
-        }
+        eprintln!("[summary] tab {tab}: {harvested} harvested, {failed} failed");
 
         if let Some(path) = output {
-            if !records.is_empty() {
-                self.save_json_file(path, &records)?;
+            self.save_json_file(path, &records)?;
+        }
+        Ok(())
+    }
+
+    /// Discovers the channel's playlists and optionally their member videos.
+    async fn harvest_channel_playlists(&self, args: HarvestChannelArgs<'_>) -> anyhow::Result<()> {
+        let playlists = match self
+            .backend
+            .extract_channel_playlists(args.url, args.playlist_limit)
+            .await
+        {
+            Ok(mut playlists) => {
+                playlists.truncate(args.playlist_limit as usize);
+                playlists
+            }
+            Err(e) => {
+                eprintln!("[channel-playlists][error] failed to list playlists: {e:#}");
+                return Ok(());
+            }
+        };
+
+        let mut skipped = 0usize;
+        for playlist in playlists {
+            // A single unresolvable playlist must not abort the whole
+            // harvest. Losing everything after one bad id is far worse than
+            // skipping it.
+            if let Err(e) = self
+                .handle_harvest_playlist(
+                    &format!("https://www.youtube.com/playlist?list={}", playlist.id),
+                    args.collect_videos,
+                    args.video_limit,
+                    // Nested playlist videos are persisted but not
+                    // snapshotted; they previously shared a single hardcoded
+                    // temp file that each playlist overwrote.
+                    None,
+                )
+                .await
+            {
+                skipped += 1;
+                eprintln!(
+                    "[channel-playlists][warn] skipping playlist {}: {e:#}",
+                    playlist.id
+                );
             }
         }
 
+        if skipped > 0 {
+            eprintln!("[summary] playlists: {skipped} skipped");
+        }
         Ok(())
     }
 

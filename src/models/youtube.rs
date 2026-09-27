@@ -25,6 +25,13 @@ impl SubtitleVariant {
     }
 }
 
+/// One entry from a `--flat-playlist` channel listing.
+///
+/// Mirrors the yt-dlp payload rather than the fields the app happens to use
+/// today: a flat entry already carries title, duration, and thumbnails, so
+/// parsing them now avoids a second round trip if that changes. Only the URL
+/// and playlist coordinates are read during a harvest.
+#[allow(dead_code)]
 #[derive(Debug, Deserialize, Clone)]
 pub struct ChannelEntry {
     pub id: String,
@@ -104,6 +111,11 @@ pub struct PlaylistDetail {
     pub entries: Option<Vec<PlaylistVideoEntry>>,
 }
 
+/// One entry from a `--flat-playlist` playlist listing.
+///
+/// `position` is `playlist_index`, which the extractor does not emit in flat
+/// mode, so ordering is taken from the listing order itself.
+#[allow(dead_code)]
 #[derive(Debug, Deserialize, Clone)]
 pub struct PlaylistVideoEntry {
     pub id: String,

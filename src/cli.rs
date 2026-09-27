@@ -85,9 +85,18 @@ pub struct ChannelCommand {
     /// limit the number of channel entries (standard videos) to harvest (default: 5).
     pub limit: u64,
 
-    #[argh(option, default = "String::from(\"videos\")")]
-    /// channel tab to collect: 'videos', 'shorts', or 'live' (default: videos).
-    pub tab: String,
+    #[argh(option)]
+    /// channel tab to collect: 'videos', 'shorts', 'live', or 'playlists'.
+    /// repeat the flag to harvest several tabs; --limit applies per tab.
+    /// ignored when --all-tabs is given. (default: videos)
+    pub tab: Vec<String>,
+
+    #[argh(switch)]
+    /// harvest every supported tab: videos, shorts, live, and playlists.
+    /// --limit applies per tab, so '--all-tabs --limit 10' collects 10 from
+    /// each. member videos of discovered playlists still require
+    /// --collect-videos.
+    pub all_tabs: bool,
 
     #[argh(switch)]
     /// whether to also discover and collect playlists owned by this channel.
@@ -129,6 +138,7 @@ impl From<Subcommand> for Event {
                 url: cmd.url,
                 limit: cmd.limit,
                 tab: cmd.tab,
+                all_tabs: cmd.all_tabs,
                 collect_playlists: cmd.collect_playlists,
                 playlist_limit: cmd.playlist_limit,
                 collect_videos: cmd.collect_videos,
