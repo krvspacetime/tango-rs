@@ -23,6 +23,24 @@ impl AppConfig {
             .map(|p| p.parse())
             .transpose()?;
 
+        // Ignored when DB_URL is set: a full URL carries its own parameters.
+        let db_sslmode = match std::env::var("DB_SSLMODE") {
+            Ok(mode) => {
+                let mode = mode.trim().to_lowercase();
+                // Validated because a typo here fails as a connection error
+                // deep in sqlx, where the cause is not obvious. `disable` is
+                // included for local development only.
+                const VALID: [&str; 5] = ["disable", "allow", "prefer", "require", "verify-ca"];
+                anyhow::ensure!(
+                    VALID.contains(&mode.as_str()),
+                    "DB_SSLMODE={mode} is not a valid libpq sslmode. Use one of: {}",
+                    VALID.join(", ")
+                );
+                Some(mode)
+            }
+            Err(_) => None,
+        };
+
         let db_url = match std::env::var("DB_URL") {
             Ok(url) => url,
             Err(_) => {
@@ -40,6 +58,7 @@ impl AppConfig {
                     &db_host,
                     db_port,
                     &db_name,
+                    db_sslmode.as_deref(),
                 )
             }
         };
@@ -82,6 +101,7 @@ fn build_db_url(
     host: &str,
     port: Option<u16>,
     database: &str,
+    sslmode: Option<&str>,
 ) -> String {
     let auth = match password {
         Some(password) => format!("{username}:{password}"),
@@ -93,7 +113,16 @@ fn build_db_url(
         None => host.to_string(),
     };
 
-    format!("postgresql://{auth}@{host}/{database}")
+    let mut url = format!("postgresql://{auth}@{host}/{database}");
+
+    // Managed Postgres - Aiven, Neon, Supabase, RDS, Fly, Railway - refuses
+    // plaintext connections, and the individual DB_* settings have no other way
+    // to say so. Without this the only option was pasting a full DB_URL.
+    if let Some(mode) = sslmode {
+        url.push_str(&format!("?sslmode={mode}"));
+    }
+
+    url
 }
 
 fn resolve_ytdlp() -> Result<PathBuf> {
@@ -113,4 +142,53 @@ fn resolve_ytdlp() -> Result<PathBuf> {
     );
 
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_db_url;
+
+    #[test]
+    fn builds_a_plain_url_from_individual_settings() {
+        let url = build_db_url(
+            "tango",
+            Some("secret"),
+            "localhost",
+            Some(5432),
+            "tango",
+            None,
+        );
+        assert_eq!(url, "postgresql://tango:secret@localhost:5432/tango");
+    }
+
+    #[test]
+    fn appends_sslmode_for_managed_postgres() {
+        // Aiven, Neon, Supabase and RDS all refuse plaintext. Without this the
+        // only way to say so was pasting a whole DB_URL.
+        let url = build_db_url(
+            "tango",
+            Some("secret"),
+            "pg.example.com",
+            Some(12345),
+            "tango",
+            Some("require"),
+        );
+        assert_eq!(
+            url,
+            "postgresql://tango:secret@pg.example.com:12345/tango?sslmode=require"
+        );
+    }
+
+    #[test]
+    fn omits_the_port_when_unset() {
+        let url = build_db_url("tango", Some("secret"), "localhost", None, "tango", None);
+        assert_eq!(url, "postgresql://tango:secret@localhost/tango");
+    }
+
+    #[test]
+    fn omits_the_password_when_unset() {
+        // A URL with no password is what a trust-auth local socket wants.
+        let url = build_db_url("postgres", None, "localhost", None, "tango", None);
+        assert_eq!(url, "postgresql://postgres@localhost/tango");
+    }
 }

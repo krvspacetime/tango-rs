@@ -129,11 +129,20 @@ YTDLP_PATH=yt-dlp.exe
 | `DB_NAME` | yes, unless `DB_URL` is set | — |
 | `DB_HOST` | no | `localhost` |
 | `DB_PORT` | no | libpq default |
+| `DB_SSLMODE` | no | unset — required by managed providers |
 | `YTDLP_PATH` | no | `yt-dlp.exe` in the current directory |
+| `YOUTUBE_API_KEY` | only for `--backend v3` | — |
 
 `DB_URL` takes precedence. `YTDLP_PATH` may be absolute, or relative to the
 **current working directory** — tango-rs does not search `PATH`, so a global
 yt-dlp install must be referenced explicitly.
+
+**Pointing at a different database** — Aiven, Neon, Supabase, anything managed:
+change the connection settings, then run `cargo run -- migrate`. Managed
+providers terminate TLS and refuse plaintext, which the individual `DB_*`
+settings could not express before `DB_SSLMODE` existed; either set it or paste
+the URL the provider gave you. Walkthrough in
+[docs/setup.md](docs/setup.md#24-managed-postgresql-aiven-neon-supabase-rds-fly).
 
 Configuration loads *before* CLI parsing, so a valid `.env` is needed even for
 `--help`.

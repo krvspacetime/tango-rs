@@ -102,6 +102,50 @@ what you chose: those exact values go into `.env` in the next-but-one step.
 > If you use a role name other than `tango`/`postgres`, remember it. The
 > `DB_USERNAME` value is used verbatim in the connection string.
 
+### 2.4 Managed PostgreSQL (Aiven, Neon, Supabase, RDS, Fly)
+
+Point at another database by changing the connection settings and running the
+migrator. Nothing else is per-database.
+
+Providers that terminate TLS require it, and the individual `DB_*` settings had
+no way to say so — hence `DB_SSLMODE`:
+
+```dotenv
+DB_HOST=pg.example.aivencloud.com
+DB_PORT=12345
+DB_USERNAME=tango
+DB_PASSWORD=replace-this-password
+DB_NAME=tango
+DB_SSLMODE=require
+```
+
+Or paste the URL the provider gave you, which already carries the parameters:
+
+```dotenv
+DB_URL=postgresql://user:password@host:port/dbname?sslmode=require
+```
+
+`DB_URL` wins outright, and `DB_SSLMODE` is ignored when it is set. A bad
+`DB_SSLMODE` is rejected at startup with the list of valid values, rather than
+surfacing later as an opaque connection error from inside the driver:
+
+```text
+Error: DB_SSLMODE=requre is not a valid libpq sslmode. Use one of: disable, allow, prefer, require, verify-ca
+```
+
+Then create the schema:
+
+```powershell
+cargo run -- migrate
+```
+
+The provider's own console is where you create the database and the user first;
+the migrator creates the tables, not the database.
+
+> **Free tiers shut down when idle.** Aiven's free plan suspends a database
+> after a period with no connections, and the first connection after that can
+> take a while to come back. If a command hangs at startup, that is usually why.
+
 ## 3. Database schema
 
 The schema is applied by the built-in migrator, not by hand. Migrations live in
@@ -312,6 +356,7 @@ YTDLP_PATH=yt-dlp.exe
 | `DB_NAME` | yes, unless `DB_URL` | — | Database name. Required — startup fails without it. |
 | `DB_HOST` | no | `localhost` | |
 | `DB_PORT` | no | omitted | Omitted from the URL when unset; libpq then uses 5432. |
+| `DB_SSLMODE` | no | unset | Appended to the URL built from the `DB_*` settings. Required by managed providers. Ignored when `DB_URL` is set. |
 | `YTDLP_PATH` | no | `yt-dlp.exe` in the current directory | Absolute, or relative to the **current working directory**, not the executable's location. |
 | `YOUTUBE_API_KEY` | only for `--backend v3` | — | Data API key. Not needed for the yt-dlp backend. |
 
