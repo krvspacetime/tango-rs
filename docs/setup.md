@@ -189,7 +189,22 @@ channel is known to be completely harvested", which is not true of any database
 that was harvested with a `--limit`: a truncated run and a complete one are
 indistinguishable after the fact. The next complete run sets it.
 
-### 3.6 About migrations
+### 3.6 Upgrading an existing database further
+
+Apply the incremental migrations in order after `0002`:
+
+```powershell
+psql "postgresql://tango:replace-this-password@localhost:5432/tango" `
+  -v ON_ERROR_STOP=1 -f docs/migrations/0003_duration_seconds.sql
+```
+
+`0003` replaces the ambiguous `duration` text column with
+`duration_seconds integer`. It backfills from either format already stored -
+ISO 8601 from the Data API or a display string from yt-dlp - leaves anything
+unrecognised as `NULL` rather than guessing, and drops the old column. Safe to
+re-run.
+
+### 3.7 About migrations
 
 There is no migration runner and no schema versioning. `docs/initial_schema.sql`
 plus the scripts in `docs/migrations/` are the whole story. If you change the

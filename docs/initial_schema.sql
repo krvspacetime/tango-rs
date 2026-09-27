@@ -42,7 +42,12 @@ CREATE TABLE IF NOT EXISTS public.videos (
   published_at timestamp with time zone NOT NULL,
   thumbnail_url text NOT NULL,
   thumbnails jsonb,
-  duration text,
+  -- Duration in whole seconds, the canonical form.
+  --
+  -- The two backends disagree on the wire: the Data API returns ISO 8601
+  -- ("PT4M13S") and yt-dlp returns a display string ("4:13"). Both reduce to
+  -- seconds without loss, so seconds is what is stored. See src/duration.rs.
+  duration_seconds integer,
   tags jsonb,
   category_id text,
   view_count bigint,
@@ -125,6 +130,8 @@ CREATE INDEX IF NOT EXISTS playlists_fts_idx
 --   WHERE channel_id = $1 ORDER BY published_at DESC
 CREATE INDEX IF NOT EXISTS videos_channel_published_idx
   ON public.videos (channel_id, published_at DESC);
+CREATE INDEX IF NOT EXISTS videos_duration_idx
+  ON public.videos (duration_seconds) WHERE duration_seconds IS NOT NULL;
 CREATE INDEX IF NOT EXISTS videos_source_tab_idx
   ON public.videos (source_tab) WHERE source_tab IS NOT NULL;
 CREATE INDEX IF NOT EXISTS playlists_channel_idx

@@ -230,7 +230,7 @@ impl<C: YoutubeV3> V3App<C> {
                     thumbnail_url,
                     thumbnails: serde_json::to_value(&item.snippet.thumbnails).ok(),
                     // Filled in by the enrichment pass below.
-                    duration: None,
+                    duration_seconds: None,
                     tags: None,
                     category_id: None,
                     view_count: None,
@@ -389,10 +389,12 @@ impl<C: YoutubeV3> V3App<C> {
 /// and auto-captions still has no manual default language.
 fn apply_enrichment(row: &mut crate::models::youtube_v3::VideoRow, video: &VideoResource) {
     let stats = video.statistics.clone().unwrap_or_default();
-    row.duration = video
+    row.duration_seconds = video
         .content_details
         .as_ref()
-        .and_then(|c| c.duration.clone());
+        .and_then(|c| c.duration.as_deref())
+        .and_then(crate::duration::parse_iso8601_duration)
+        .map(|s| s as i32);
     row.tags = serde_json::to_value(video.snippet.tags.clone()).ok();
     row.category_id = video.snippet.category_id.clone();
     row.view_count = parse_count(stats.view_count.as_deref());

@@ -319,8 +319,8 @@ pub struct VideoSnippet {
 
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct VideoContentDetails {
-    /// ISO 8601 duration, e.g. "PT4M13S". Kept as reported rather than parsed,
-    /// because `videos.duration` is a text column.
+    /// ISO 8601 duration, e.g. "PT4M13S". Parsed to seconds before storage;
+    /// see `crate::duration`.
     #[serde(default)]
     pub duration: Option<String>,
 }
@@ -358,7 +358,8 @@ pub struct VideoRow {
     pub published_at: chrono::DateTime<chrono::FixedOffset>,
     pub thumbnail_url: String,
     pub thumbnails: Option<serde_json::Value>,
-    pub duration: Option<String>,
+    /// Whole seconds, parsed from the Data API's ISO 8601 duration.
+    pub duration_seconds: Option<i32>,
     pub tags: Option<serde_json::Value>,
     pub category_id: Option<String>,
     pub view_count: Option<i64>,

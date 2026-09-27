@@ -34,24 +34,28 @@ each video came from, links uploads membership, knows when a channel is
 complete, and can resume an interrupted run. What remains is searching what was
 collected, and acting on quota exhaustion rather than just reporting it.
 
-## Known new issue: `videos.duration` has two formats
+## Duration format
 
-The v3 backend stores ISO 8601 (`PT4M13S`) because that is what the Data API
-returns. The yt-dlp path stores the display string (`4:13`). Both are correct
-for their backend, but they are not comparable in one text column, and a channel
-harvested by both has a mix:
+`videos.duration_seconds integer` is the canonical form. It replaced a text
+column that held two formats at once - ISO 8601 from the Data API
+(`PT4M13S`) and a display string from yt-dlp (`4:13`) - which made the values
+incomparable. Both reduce to seconds without loss, and seconds is what a query
+actually wants: "under five minutes", "longest first".
 
-```sql
-SELECT source_tab, count(*),
-       count(*) FILTER (WHERE duration LIKE 'PT%')        AS iso,
-       count(*) FILTER (WHERE duration LIKE '%:%')        AS display
-FROM videos GROUP BY 1;
-```
+An `iso_duration` column was considered and rejected as redundant. The only
+ISO components that would not fit in a second count are calendar ones
+(`P1Y`, `P1D`), and video durations never use them, so nothing is lost.
 
-Picking one canonical format and converting the other is the fix. ISO is the
-better choice because it is parseable and matches the reference implementation
-this backend was modelled on, but it needs a migration for rows already stored
-by yt-dlp.
+`src/duration.rs` owns the parsing and rejects anything unrepresentable rather
+than guessing. Fractions are truncated, not rounded.
+
+Apply `docs/migrations/0003_duration_seconds.sql` to an existing database. It
+backfills from either stored format, leaves anything unrecognised as `NULL`
+rather than guessing, and is safe to re-run.
+
+One residual difference is inherent to the sources: for the same video, yt-dlp's
+display string truncates where the Data API rounds, so a video can differ by
+about a second depending on which backend wrote it last.
 
 ## Verified working
 
@@ -319,7 +323,9 @@ are done; what follows is what remains.
    daily budget for one query.
 10. **Act on quota exhaustion.** `V3Error::should_fall_back` already identifies
     the case where continuing on yt-dlp is right; nothing calls it yet.
-11. **Normalize `videos.duration`.** Two formats in one column, one per backend.
+11. ~~Normalize `videos.duration`.~~ **Done.** Replaced with
+    `duration_seconds integer`, filled by both backends. See
+    [the note below](#duration-format) for the residual one-second difference.
 12. **Make failures observable.** Non-zero exit on requested failures. Closes
     gaps 7 and 8, and makes every future bug visible instead of silent.
 13. **Add yt-dlp argument-construction fixtures.** The v3 parsing layer is now

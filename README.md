@@ -337,10 +337,8 @@ Beyond the status note at the top:
   for the shorts and live tabs, so membership is not fabricated for them.
 - **No migration runner.** The schema is a bootstrap file plus hand-applied SQL
   in `docs/migrations/`, with no version tracking.
-- **`videos.duration` holds two formats.** The v3 backend stores ISO 8601
-  (`PT4M13S`) because that is what the API returns; the yt-dlp path stores the
-  display string (`4:13`). Values are correct per backend but not comparable in
-  one column.
+- **`duration_seconds` can differ by a second** depending on which backend last
+  wrote a row: yt-dlp's display string truncates where the Data API rounds.
 - **`--ignore-config` is always passed,** so a personal `yt-dlp.conf` is never
   read. Private or age-gated content is not reachable without a code change.
 

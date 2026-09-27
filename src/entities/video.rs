@@ -16,7 +16,9 @@ pub struct Model {
     pub thumbnail_url: String,
     #[sea_orm(column_type = "JsonBinary", nullable)]
     pub thumbnails: Option<serde_json::Value>,
-    pub duration: Option<String>,
+    /// Whole seconds. Both backends report duration differently on the wire; see
+    /// `crate::duration`.
+    pub duration_seconds: Option<i32>,
     #[sea_orm(column_type = "JsonBinary", nullable)]
     pub tags: Option<serde_json::Value>,
     pub category_id: Option<String>,
@@ -93,7 +95,9 @@ impl From<VideoRecord> for ActiveModel {
             published_at: Set(published_at),
             thumbnail_url: Set(thumbnail_url),
             thumbnails: Set(thumbnails_json),
-            duration: Set(detail.duration_string), // Map yt-dlp duration string to text column
+            // yt-dlp already reports whole seconds as a float; the display
+            // string it also provides is regenerable and is not stored.
+            duration_seconds: Set(detail.duration.map(|d| d.round() as i32)),
             tags: Set(tags_json),
             category_id: Set(detail.categories.and_then(|c| c.first().cloned())),
             view_count: Set(detail.view_count.map(|v| v as i64)),
