@@ -26,6 +26,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_000004_resumable_harvests::Migration),
             Box::new(m20260101_000005_search::Migration),
             Box::new(m20260101_000006_drop_stale_search_overloads::Migration),
+            Box::new(m20260101_000007_transcript_schema_reconciliation::Migration),
         ]
     }
 }
@@ -67,3 +68,4 @@ pub mod m20260101_000003_duration_seconds;
 pub mod m20260101_000004_resumable_harvests;
 pub mod m20260101_000005_search;
 pub mod m20260101_000006_drop_stale_search_overloads;
+pub mod m20260101_000007_transcript_schema_reconciliation;
