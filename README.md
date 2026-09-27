@@ -257,7 +257,13 @@ cargo run -- video "https://www.youtube.com/watch?v=VIDEO_ID"
 
 Writes to the database and upserts into `videos`. Also derives caption
 availability into `subtitle_availability.manual_langs` and `.auto_langs` — the
-latter filtered to native tracks only, with machine translations excluded.
+latter filtered to native tracks only, with machine translations excluded —
+and stores it, which is what makes it possible to ask later which transcripts a
+video has without re-harvesting it.
+
+Only the yt-dlp backend can do this. The Data API cannot see caption tracks
+without a separate quota-costing call per video, so a v3-only harvest leaves the
+column `NULL` — which means *unknown*, not *none*.
 
 `--output` is **opt-in**. Without it nothing is written to disk and nothing is
 buffered in memory.
@@ -382,7 +388,7 @@ Two caveats on data fidelity, both current behaviour rather than misconfiguratio
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # 70 tests, all offline
+cargo test       # 75 tests, all offline
 ```
 
 The tests are all offline and need neither a database nor a network: they cover

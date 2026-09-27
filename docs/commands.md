@@ -147,6 +147,24 @@ nothing in memory — records go straight to the database as they are extracted.
 tracks, and `auto_langs` lists only languages with a **native** auto-generated
 VTT track, with machine translations filtered out.
 
+The same value is persisted to `videos.subtitle_availability` as
+`{"manual_langs": [...], "auto_langs": [...]}`, because otherwise the only
+record of which captions a video has is the harvest that found them.
+
+| | `videos.subtitle_availability` after… |
+| --- | --- |
+| a yt-dlp harvest | set, and refreshed on every re-harvest |
+| a v3 harvest of the same video | left untouched — v3 cannot see caption tracks |
+| a v3-only harvest | `NULL` |
+
+`NULL` means **unknown**, not *none*, and the distinction is load-bearing: a
+transcript source policy that read it as "no captions" would skip every
+v3-harvested video as though it had nothing to fetch.
+
+Note that `auto_langs` can contain `en-orig`, yt-dlp's marker for the original
+ASR track before translation. It is a genuine track, but it is a synthetic code
+that sorts and matches as a regional variant of `en`.
+
 ## playlist
 
 Extracts metadata for one playlist, and optionally its member videos.

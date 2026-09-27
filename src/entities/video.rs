@@ -31,6 +31,16 @@ pub struct Model {
     /// why the remaining channel statistics are nullable.
     pub source_tab: Option<String>,
     pub stats_refreshed_at: Option<DateTimeWithTimeZone>,
+    /// Caption tracks the yt-dlp backend reported, as `{"manual": [...],
+    /// "auto": [...]}`.
+    ///
+    /// `None` means *unknown*, not *none*. The v3 backend cannot see caption
+    /// tracks - it would need a separate quota-costing `captions.list` call per
+    /// video - so a v3-only harvest leaves this NULL. A source policy reading
+    /// NULL as "this video has no captions" would skip videos that have them,
+    /// which is why this is nullable and never defaulted to an empty object.
+    #[sea_orm(column_type = "JsonBinary", nullable)]
+    pub subtitle_availability: Option<serde_json::Value>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     pub transcript_status: String,
@@ -110,6 +120,11 @@ impl From<VideoRecord> for ActiveModel {
                 "none".to_string()
             })),
             source_tab: Set(record.source_tab),
+            // The only backend that can see caption tracks. Serialised rather
+            // than stored as two array columns because it is one value with a
+            // known shape, and because the manual/auto split is the axis a
+            // source policy resolves over.
+            subtitle_availability: Set(serde_json::to_value(&record.subtitle_availability).ok()),
             stats_refreshed_at: Set(Some(now)),
             created_at: Set(now),
             updated_at: Set(now),

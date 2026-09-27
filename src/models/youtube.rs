@@ -83,7 +83,15 @@ pub struct VideoDetail {
     pub automatic_captions: Option<HashMap<String, Vec<SubtitleVariant>>>,
 }
 
-#[derive(Debug, Serialize, Clone)]
+/// Caption tracks available for a video, split by how they were made.
+///
+/// `Serialize` and `Deserialize` because this is written to
+/// `videos.subtitle_availability` and has to be read back: a transcript source
+/// policy resolves against exactly these two sets, so deriving only one
+/// direction would make the column write-only. The field names are the JSON
+/// keys in the `--output` snapshot and in the database, so they are part of an
+/// existing contract - not something to rename for tidiness.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct SubtitleAvailability {
     pub manual_langs: Vec<String>,
     pub auto_langs: Vec<String>,
