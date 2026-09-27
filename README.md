@@ -9,18 +9,19 @@ It is a metadata-ingestion tool, not a downloader. It records video details,
 caption-language availability, playlists, channels, and playlist membership. It
 does not download media or caption files.
 
-> ### Project status: not yet end to end
+> ### Project status: channel harvest works; search does not
 >
-> The goal is to harvest a single channel's full public data with FTS. That
-> works in part today:
+> **Two backends.** `ytdlp` (default) works for videos, playlists, and every
+> channel tab, and is the only one that can tell a Short from an ordinary
+> upload. `v3` (the YouTube Data API) is implemented for channel harvests and
+> is dramatically faster — 60 videos in under three seconds against roughly
+> 10-17s each for yt-dlp — and is the only source for `video_count`,
+> `view_count`, `uploads_playlist_id`, real playlist positions, and
+> `playlist_item_id`. It needs `YOUTUBE_API_KEY`.
 >
-> - **Works:** `video`, and `channel` on the `videos` / `shorts` / `live` tabs.
->   These run end to end — yt-dlp → PostgreSQL upsert. `playlist` and
->   `channel --collect-playlists` now work as well; both were broken until the
->   `--ies` extractor restriction was fixed.
-> - **Missing:** there is no search command, no way to harvest *all* of a
->   channel in one run, and channel-level metadata (subscriber count, handle,
->   video count) is not collected at all.
+> A channel can now be fully harvested, and the database knows whether a
+> harvest was complete. What remains is **searching** what was collected, and
+> automatic fallback to yt-dlp when the daily API quota runs out.
 >
 > Full findings, with reproduction steps and a suggested order of work, are in
 > **[docs/todo.md](docs/todo.md)**.
@@ -158,7 +159,22 @@ tango-rs [--backend <backend>] <video|playlist|channel> <url> [options]
 `--backend ytdlp` is the default (`yt-dlp` is accepted as a synonym).
 `--backend v3` parses and then exits with a "not implemented" error.
 
-### Harvest a video
+### Backends
+
+```powershell
+# Data API. Fast, fills every channel statistic, needs YOUTUBE_API_KEY.
+cargo run -- --backend v3 channel "@example" --limit 500
+
+# yt-dlp. No key, the only backend that identifies Shorts, good for refreshes.
+cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 10
+```
+
+The two cover different ground. The Data API is the practical choice for a
+first full harvest; yt-dlp handles incremental refreshes and takes over when
+the daily quota is spent. The full comparison is in
+[docs/commands.md](docs/commands.md#backends).
+
+## Harvest a video
 
 ```powershell
 cargo run -- video "https://www.youtube.com/watch?v=VIDEO_ID"
@@ -190,9 +206,9 @@ cargo run -- channel "https://www.youtube.com/@example" `
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `--limit` | `5` | Hard cap; forwarded to yt-dlp as `--playlist-end`. **Per tab.** |
-| `--tab` | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeatable. |
-| `--all-tabs` | off | All four tabs in one run |
+| `--limit` | `5` | Hard cap. **Per tab.** Page size for yt-dlp; stopping count for v3. |
+| `--tab` | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeatable. yt-dlp only. |
+| `--all-tabs` | off | All four tabs in one run. yt-dlp only. |
 | `--collect-playlists` | off | Equivalent to adding `playlists` to the tab list |
 | `--playlist-limit` | `5` | |
 | `--collect-videos` | off | Videos per discovered playlist |
@@ -321,6 +337,10 @@ Beyond the status note at the top:
   for the shorts and live tabs, so membership is not fabricated for them.
 - **No migration runner.** The schema is a bootstrap file plus hand-applied SQL
   in `docs/migrations/`, with no version tracking.
+- **`videos.duration` holds two formats.** The v3 backend stores ISO 8601
+  (`PT4M13S`) because that is what the API returns; the yt-dlp path stores the
+  display string (`4:13`). Values are correct per backend but not comparable in
+  one column.
 - **`--ignore-config` is always passed,** so a personal `yt-dlp.conf` is never
   read. Private or age-gated content is not reachable without a code change.
 

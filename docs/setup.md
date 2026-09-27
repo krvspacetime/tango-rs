@@ -295,6 +295,7 @@ YTDLP_PATH=yt-dlp.exe
 | `DB_HOST` | no | `localhost` | |
 | `DB_PORT` | no | omitted | Omitted from the URL when unset; libpq then uses 5432. |
 | `YTDLP_PATH` | no | `yt-dlp.exe` in the current directory | Absolute, or relative to the **current working directory**, not the executable's location. |
+| `YOUTUBE_API_KEY` | only for `--backend v3` | — | Data API key. Not needed for the yt-dlp backend. |
 
 The connection string is assembled in `src/config.rs` as
 `postgresql://USER:PASSWORD@HOST[:PORT]/DATABASE`.

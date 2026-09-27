@@ -44,8 +44,55 @@ cargo build --release
 | `--help`, `help` | — | — | Requires a valid `.env` to be present. See [setup.md](setup.md#53-startup-ordering-gotcha). |
 
 `--backend ytdlp` and `--backend yt-dlp` are equivalent, matched
-case-insensitively. The YouTube Data API v3 backend is not implemented; the flag
-exists to reserve the seam in `src/cli.rs`.
+case-insensitively. `--backend v3` selects the YouTube Data API and requires
+`YOUTUBE_API_KEY` in `.env`. See [Backends](#backends).
+
+## Backends
+
+`ytdlp` harvests through the yt-dlp subprocess. `v3` uses the YouTube Data API.
+They are not interchangeable at every command: `v3` currently harvests channels
+only, and a single video or playlist still needs `ytdlp`.
+
+| | `ytdlp` | `v3` |
+| --- | --- | --- |
+| Channel harvest | Yes | **Yes** |
+| Tabs | `videos`, `shorts`, `live`, `playlists` | Uploads playlist only |
+| Single video / playlist | Yes | Not yet |
+| Channel statistics | Handle, title, description, thumbnails, subscribers | **All of them**, incl. `video_count` and `view_count` |
+| `uploads_playlist_id` | Not available | Authoritative |
+| Playlist `position` | Inferred from listing order | Authoritative |
+| `playlist_item_id` | Never populated | Populated |
+| `source_tab` | Populated | **Never** - the API has no Shorts tab |
+| Speed | ~10-17s per video | **60 videos in ~3s** |
+| Costs | Rate-limited, no key | 10,000 units/day |
+
+### When to use which
+
+**`v3` for a first full harvest.** The default quota of 10,000 units covers a
+channel of roughly 5,000 videos comfortably: one unit per 50 videos, plus one
+per page.
+
+**`ytdlp` for incremental updates**, and as the fallback once the daily quota is
+gone. It needs no quota, and it is the only backend that can tell a Short from
+an ordinary upload.
+
+A typical sequence is `v3` once to fill a channel, then `ytdlp` periodically
+with a small `--limit` to refresh recent counters.
+
+### Quota exhaustion
+
+A 403 from the API is ambiguous: it means either the key is wrong or the quota
+is gone. tango-rs splits them by the reason string in the response body, so a
+quota failure is reported as such rather than as a generic error:
+
+```text
+Error: YouTube API quota exhausted (quotaExceeded): The request cannot be
+completed because you have exceeded your quota.
+```
+
+Falling back to `ytdlp` automatically is **not** implemented yet. A rejected
+key deliberately does not fall back - retrying the same key on a slower path
+would only be slower, and the operator needs to know.
 
 ## video
 
@@ -169,16 +216,37 @@ tango-rs channel <url> [--limit <n>] [--tab <tab>]... [--all-tabs]
 # One tab, ten videos.
 cargo run -- channel "https://www.youtube.com/@example" --limit 10
 
-# Two specific tabs, ten from each.
+# Several tabs, ten from each.
 cargo run -- channel "https://www.youtube.com/@example" --tab videos --tab shorts --limit 10
 
 # Everything, ten per tab.
 cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 10
 
-# Playlists and their member videos.
+# Playlists, and their videos.
 cargo run -- channel "https://www.youtube.com/@example" `
   --all-tabs --limit 10 --collect-videos --video-limit 10
+
+# The same channel through the Data API.
+cargo run -- --backend v3 channel "@example" --limit 500
 ```
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `--limit` | `5` | Hard cap. **Per tab.** Used as a page size by `ytdlp`; as a stopping count by `v3`, which always requests 50. |
+| `--tab` | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeatable. `ytdlp` only. |
+| `--all-tabs` | off | All four tabs in one run. `ytdlp` only. |
+| `--collect-playlists` | off | Equivalent to adding `playlists` to the tab list |
+| `--playlist-limit` | `5` | |
+| `--collect-videos` | off | Videos per discovered playlist |
+| `--video-limit` | `5` | |
+| `--skip-existing` | off | Resume mode: skip videos already stored |
+| `--skip-channel-refresh` | off | Skip the `/about` metadata fetch |
+| `--output` | none | Opt-in. Per-tab files when several tabs are harvested. |
+
+The `v3` backend accepts anything the Data API can resolve: a `UC…` id, an
+`@handle` with or without the `@`, or a full channel URL. A truncated `UC…` id is
+rejected rather than sent as a handle, which would produce a 404 about the wrong
+thing.
 
 ### Multiple tabs
 

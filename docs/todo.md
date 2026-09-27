@@ -23,14 +23,35 @@ end to end.** This document is the honest distance from that goal.
 | Completeness tracking | **Works** — `channels.last_full_sync_at` |
 | FTS columns in PostgreSQL | **Work** — verified with `ts_rank` |
 | FTS queryable from the app | **No search command exists** |
+| Data API v3 channel harvest | **Works** — ~60 videos in 3s, fills every channel statistic |
+| Automatic yt-dlp fallback on quota exhaustion | **No** — reported, not acted on |
 | Schema bootstrap from repo | **Works** — executable, idempotent, documented |
 | Migrations | Hand-applied SQL, no runner |
-| Automated tests | None |
+| Automated tests | 31, over the v3 parsing layer |
 
-The project now harvests every supported tab of a channel in one command,
-records which tab each video came from, links uploads membership, knows when a
-channel is complete, and can resume an interrupted run. What remains is
-searching what was collected, and the channel statistics only v3 can supply.
+The project now harvests a channel through either backend, records which tab
+each video came from, links uploads membership, knows when a channel is
+complete, and can resume an interrupted run. What remains is searching what was
+collected, and acting on quota exhaustion rather than just reporting it.
+
+## Known new issue: `videos.duration` has two formats
+
+The v3 backend stores ISO 8601 (`PT4M13S`) because that is what the Data API
+returns. The yt-dlp path stores the display string (`4:13`). Both are correct
+for their backend, but they are not comparable in one text column, and a channel
+harvested by both has a mix:
+
+```sql
+SELECT source_tab, count(*),
+       count(*) FILTER (WHERE duration LIKE 'PT%')        AS iso,
+       count(*) FILTER (WHERE duration LIKE '%:%')        AS display
+FROM videos GROUP BY 1;
+```
+
+Picking one canonical format and converting the other is the fix. ISO is the
+better choice because it is parseable and matches the reference implementation
+this backend was modelled on, but it needs a migration for rows already stored
+by yt-dlp.
 
 ## Verified working
 
@@ -276,31 +297,41 @@ Ordered by ratio of goal-progress to effort, not by severity alone. Items 1-4
 are done; what follows is what remains.
 
 1. ~~Fix `--ies` in `extract_playlist_metadata`.~~ **Done.**
-### 4. ~~Populate real channel rows.~~ **Partly done.** The `/about` tab now fills
-   `handle`, `title`, `description`, `thumbnails`, and `subscriber_count`.
-   `video_count`, lifetime `view_count`, and `hidden_subscriber_count` are not
-   exposed by yt-dlp and need the v3 backend.
+### 4. ~~Populate real channel rows.~~ **Done for v3.** The Data API fills
+   `uploads_playlist_id`, `video_count`, `view_count`, and
+   `hidden_subscriber_count`, which yt-dlp cannot supply at all. The yt-dlp
+   path still writes stubs plus what `/about` offers.
 5. ~~Add a multi-tab mode with per-tab limits.~~ **Done.** `--all-tabs` and
    repeated `--tab`. A run that stops early says so.
 6. ~~Make harvests survivable.~~ **Done.** Transient failures are retried up to
    three times, permanent ones fail immediately, and `--skip-existing` resumes an
    interrupted run.
 7. ~~Track completeness.~~ **Done.** `channels.last_full_sync_at` advances only
-   when every tab listing came back short of `--limit`.
+   when every tab listing came back short of `--limit`. Under v3, paging is
+   exhaustive, so completeness is known rather than inferred.
 8. ~~Record uploads playlist membership.~~ **Done** for the videos tab. yt-dlp
    reports the same playlist id for the shorts and live tabs with indices
-   restarting at 1, so membership is not fabricated for those.
-9. **Add a `search` subcommand.** The last gap in the stated goal. Closes gap 2.
-   Queries are already written up in [commands.md](commands.md#full-text-search).
-10. **Make failures observable.** Non-zero exit on requested failures. Closes
+   restarting at 1, so membership is not fabricated for those. The v3 backend
+   reports real positions and `playlist_item_id` for the uploads playlist.
+9. ~~Add a `search` subcommand.~~ **Still next.** Closes gap 2. Queries are
+   already written up in [commands.md](commands.md#full-text-search). Keep it on
+   Postgres FTS: `search.list` costs 100 units per call, a hundredth of the
+   daily budget for one query.
+10. **Act on quota exhaustion.** `V3Error::should_fall_back` already identifies
+    the case where continuing on yt-dlp is right; nothing calls it yet.
+11. **Normalize `videos.duration`.** Two formats in one column, one per backend.
+12. **Make failures observable.** Non-zero exit on requested failures. Closes
     gaps 7 and 8, and makes every future bug visible instead of silent.
-11. **Add the fixture tests for yt-dlp argument construction and JSON parsing.**
-    Closes gap 15 and prevents a repeat of gap 1.
-12. **Add a migration runner and a `doctor` command.** Closes gap 16. The schema
+13. **Add yt-dlp argument-construction fixtures.** The v3 parsing layer is now
+    covered by 31 tests; the yt-dlp path still has none, and a missing test is
+    why `--ies` went unnoticed for so long.
+14. **Add a migration runner and a `doctor` command.** Closes gap 16. The schema
     is currently hand-migrated.
-13. **Decide the concurrency policy** and implement it with backoff and rate
-    limiting. Closes gap 12. Lower priority if v3 handles bulk harvests and
-    yt-dlp stays on the incremental-update path.
+15. **Port the key rotation registry.** `mayhem` rotates across several keys with
+    exhaustion tracking and reset times; tango-rs has a single key. This is what
+    makes the quota fallback practical rather than theoretical.
+16. **Decide the concurrency policy** for the yt-dlp path. Lower priority if v3
+    handles bulk harvests and yt-dlp stays on the incremental-update path.
 
 ## Explicitly not planned yet
 
