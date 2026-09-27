@@ -6,3 +6,9 @@ yt-dlp.exe
 # Project documentation is tracked.
 mayhem/
 yt-subs/
+# Separate projects with their own repositories, living in the working tree
+# only so both can be opened from here. Not part of tango-rs. Note that git
+# does not read a trailing "# comment" as a comment - it becomes part of the
+# pattern and matches nothing.
+/api/
+/tango-api/
