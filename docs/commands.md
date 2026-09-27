@@ -583,6 +583,25 @@ the noisy one would not be that.
 `&t=` link that seeks there. `--json` exposes it as a field. It is `null` for
 anything that is not a transcript.
 
+Which cue gets picked, and it is not a single rule:
+
+- A cue containing **every** term in the query is preferred.
+- Failing that, a cue containing **any** of them, ranked by how many.
+- Failing that, no position at all.
+
+The second rule exists because the two questions are different. A document
+matches when its words appear somewhere across ninety minutes, but a cue is a
+sentence or two and rarely contains all of them — so before this, multi-word
+queries matched a document and returned no link:
+
+```text
+search "escalation"   ->  at 31:10        (one term, many matching cues)
+search "fog machine"  ->  (no position)   (no cue held both)
+```
+
+Which documents match is still AND. Only where the link points is loosened, and
+only as far as the first rule cannot answer.
+
 Ties among equally good cues are broken by position, so the **earliest** one
 wins — the first time the thing was said.
 
