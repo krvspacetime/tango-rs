@@ -323,6 +323,42 @@ pub struct VideoContentDetails {
     /// see `crate::duration`.
     #[serde(default)]
     pub duration: Option<String>,
+    /// Whether the video has captions at all. Costs no extra quota, because
+    /// `contentDetails` is already requested on every video fetch.
+    ///
+    /// Only the yes/no. The track list - which languages, manual or auto -
+    /// needs a separate `captions.list` call per video at 50 quota units, which
+    /// is why this cannot populate `subtitle_availability` and `NULL` there has
+    /// to mean unknown rather than empty.
+    #[serde(default, deserialize_with = "caption_flag")]
+    pub caption: Option<bool>,
+}
+
+/// `contentDetails.caption` arrives as a JSON boolean in some responses and as
+/// the *string* `"true"` / `"false"` in others - the same quirk as `viewCount`,
+/// which `parse_count` exists to absorb.
+///
+/// Deserializing it straight into `bool` does not degrade the field, it fails
+/// the entire video list: the harvest aborts and writes nothing. Observed live
+/// on 2026-09-27, where the API sent `"false"` as a string for every video.
+///
+/// An unrecognised value yields None rather than a guess. None is "unknown",
+/// and unknown is safe to attempt; a wrong `false` makes a video look
+/// caption-less and get skipped.
+fn caption_flag<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::Bool(b)) => Some(b),
+        Some(serde_json::Value::String(s)) => match s.as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]
@@ -367,6 +403,8 @@ pub struct VideoRow {
     pub comment_count: Option<i64>,
     pub default_language: Option<String>,
     pub live_broadcast_content: Option<String>,
+    /// `contentDetails.caption`. `None` is unknown, not "no captions".
+    pub captions_available: Option<bool>,
 }
 
 /// A `playlists` row assembled from the Data API.

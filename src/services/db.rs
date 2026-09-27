@@ -466,6 +466,7 @@ impl DbService {
                 comment_count: Set(row.comment_count),
                 default_language: Set(row.default_language),
                 live_broadcast_content: Set(row.live_broadcast_content),
+                captions_available: Set(row.captions_available),
                 source_tab: sea_orm::ActiveValue::NotSet,
                 // Deliberately not Set(None): the API cannot see caption tracks,
                 // so writing NULL here would erase the record a yt-dlp harvest
@@ -495,6 +496,8 @@ impl DbService {
                             video::Column::CommentCount,
                             video::Column::DefaultLanguage,
                             video::Column::LiveBroadcastContent,
+                            video::Column::CaptionsAvailable,
+                            video::Column::SubtitleAvailability,
                             video::Column::StatsRefreshedAt,
                             video::Column::UpdatedAt,
                         ])

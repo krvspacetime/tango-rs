@@ -363,6 +363,9 @@ impl<C: YoutubeV3> V3App<C> {
                     comment_count: None,
                     default_language: None,
                     live_broadcast_content: None,
+                    // Filled in by the enrichment pass, which is where
+                    // contentDetails arrives.
+                    captions_available: None,
                 });
 
                 if let Some(position) = item.snippet.position {
@@ -580,6 +583,10 @@ fn apply_enrichment(row: &mut VideoRow, video: &VideoResource) {
         .live_broadcast_content
         .clone()
         .or(Some("none".to_string()));
+    // Already in this response, so it costs no extra quota. Distinct from
+    // subtitle_availability, which the API cannot fill: this is the yes/no,
+    // not the track list.
+    row.captions_available = video.content_details.as_ref().and_then(|c| c.caption);
 }
 
 fn playlist_row(resource: &PlaylistResource, fallback_channel_id: &str) -> Option<PlaylistRow> {

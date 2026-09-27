@@ -88,6 +88,111 @@ const VIDEOS_RESPONSE: &str = r#"{
   }]
 }"#;
 
+#[test]
+fn content_details_captions_are_parsed_from_the_api_key() {
+    // The key is `caption`, not `captionsAvailable` and not `hasCaptions`. It
+    // costs no extra quota because `contentDetails` is already requested on
+    // every video fetch, so a rename mistake here would silently cost an ~11s
+    // yt-dlp call per video to discover what was already in the response.
+    let body: VideoListResponse = serde_json::from_str(
+        r#"{"items":[{
+            "id":"abc","snippet":{"title":"T"},
+            "contentDetails":{"duration":"PT1M","caption":true}
+        }]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        body.items[0].content_details.as_ref().unwrap().caption,
+        Some(true)
+    );
+}
+
+#[test]
+fn an_absent_caption_flag_is_unknown_not_false() {
+    // The distinction the column depends on. A missing `contentDetails`, or a
+    // response without the field, must stay None: `false` is a definite "no
+    // captions", and a transcript planner skipping on it would skip videos
+    // that have captions.
+    let without_details: VideoListResponse =
+        serde_json::from_str(r#"{"items":[{"id":"abc","snippet":{"title":"T"}}]}"#).unwrap();
+    assert!(without_details.items[0].content_details.is_none());
+
+    let without_flag: VideoListResponse = serde_json::from_str(
+        r#"{"items":[{"id":"abc","snippet":{"title":"T"},"contentDetails":{"duration":"PT1M"}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        without_flag.items[0]
+            .content_details
+            .as_ref()
+            .unwrap()
+            .caption,
+        None
+    );
+}
+
+#[test]
+fn an_explicit_false_caption_flag_is_preserved() {
+    // The value worth keeping: it is the one that lets a fetch be skipped.
+    let body: VideoListResponse = serde_json::from_str(
+        r#"{"items":[{"id":"abc","snippet":{"title":"T"},
+            "contentDetails":{"duration":"PT1M","caption":false}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        body.items[0].content_details.as_ref().unwrap().caption,
+        Some(false)
+    );
+}
+
+#[test]
+fn a_string_caption_flag_is_parsed_like_a_boolean() {
+    // The form the API actually sends. Deserializing straight into `bool` does
+    // not drop this field, it fails the whole video list response and the
+    // harvest writes nothing - seen live on 2026-09-27.
+    for (wire, expected) in [("\"true\"", Some(true)), ("\"false\"", Some(false))] {
+        let body: VideoListResponse = serde_json::from_str(&format!(
+            r#"{{"items":[{{"id":"abc","snippet":{{"title":"T"}},
+                 "contentDetails":{{"duration":"PT1M","caption":{wire}}}}}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            body.items[0].content_details.as_ref().unwrap().caption,
+            expected,
+            "wire form {wire}"
+        );
+    }
+}
+
+#[test]
+fn a_boolean_caption_flag_is_also_parsed() {
+    // Both forms appear; neither is the only one.
+    let body: VideoListResponse = serde_json::from_str(
+        r#"{"items":[{"id":"abc","snippet":{"title":"T"},
+            "contentDetails":{"duration":"PT1M","caption":true}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        body.items[0].content_details.as_ref().unwrap().caption,
+        Some(true)
+    );
+}
+
+#[test]
+fn an_unrecognised_caption_flag_is_unknown_not_false() {
+    // Guessing here would make a video look caption-less and get skipped,
+    // which is the one outcome this column cannot afford.
+    let body: VideoListResponse = serde_json::from_str(
+        r#"{"items":[{"id":"abc","snippet":{"title":"T"},
+            "contentDetails":{"duration":"PT1M","caption":"maybe"}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        body.items[0].content_details.as_ref().unwrap().caption,
+        None
+    );
+}
+
 const PLAYLISTS_RESPONSE: &str = r#"{
   "kind": "youtube#playlistListResponse",
   "items": [

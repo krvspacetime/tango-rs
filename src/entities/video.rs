@@ -41,6 +41,13 @@ pub struct Model {
     /// which is why this is nullable and never defaulted to an empty object.
     #[sea_orm(column_type = "JsonBinary", nullable)]
     pub subtitle_availability: Option<serde_json::Value>,
+    /// Whether the video has captions at all, as a yes/no both backends can
+    /// answer.
+    ///
+    /// `Some(false)` is the only value that lets a transcript fetch be skipped.
+    /// `None` is unknown - the v3 backend has not asked - and a planner reading
+    /// it as "no captions" would skip videos that have them.
+    pub captions_available: Option<bool>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     pub transcript_status: String,
@@ -125,6 +132,12 @@ impl From<VideoRecord> for ActiveModel {
             // known shape, and because the manual/auto split is the axis a
             // source policy resolves over.
             subtitle_availability: Set(serde_json::to_value(&record.subtitle_availability).ok()),
+            // Derived from the same result, so the two cannot disagree: a video
+            // with no tracks has empty lists and this false.
+            captions_available: Set(Some(
+                !record.subtitle_availability.manual_langs.is_empty()
+                    || !record.subtitle_availability.auto_langs.is_empty(),
+            )),
             stats_refreshed_at: Set(Some(now)),
             created_at: Set(now),
             updated_at: Set(now),
