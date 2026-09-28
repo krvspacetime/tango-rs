@@ -32,6 +32,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_0010_availability_track_urls::Migration),
             Box::new(m20260101_0011_search_transcripts::Migration),
             Box::new(m20260101_0012_transcript_seek_position::Migration),
+            Box::new(m20260101_0013_backfill_captions_available::Migration),
+            Box::new(m20260101_0014_search_count::Migration),
         ]
     }
 }
@@ -79,3 +81,5 @@ pub mod m20260101_000009_captions_available;
 pub mod m20260101_0010_availability_track_urls;
 pub mod m20260101_0011_search_transcripts;
 pub mod m20260101_0012_transcript_seek_position;
+pub mod m20260101_0013_backfill_captions_available;
+pub mod m20260101_0014_search_count;

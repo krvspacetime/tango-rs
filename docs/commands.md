@@ -162,6 +162,14 @@ only record of which captions a video has is the harvest that found them.
 transcript source policy that read it as "no captions" would skip every
 v3-harvested video as though it had nothing to fetch.
 
+`videos.captions_available` is the cheap yes/no, and unlike the lists above the
+v3 backend *can* fill it — `contentDetails.caption` costs no extra quota.
+Migration 0013 backfilled it for everything already harvested, deriving the
+answer from transcripts already stored and availability already recorded. A video
+nothing has looked at is still `NULL`; that takes a re-harvest, and filling it in
+a migration would mean spending an API call per video to learn something the
+schema cannot know.
+
 The stored URLs are signed and expire in about six hours, which is why
 [tango-rs transcript](#transcript) treats an unusable URL as a reason to
 rediscover rather than as a failure.
@@ -550,9 +558,10 @@ cargo run -- search "spider web"
 
 ### Three tiers
 
-Results come back in tiers, strongest first. A full-text title hit is stronger
-evidence than a fuzzy title match, and both are stronger than something said
-*inside* a video:
+Results come back in tiers, strongest first, and paging is by
+`search_content`, which draws from `search_all_hits`. What matches and in what
+order is defined in exactly one place; `search_content_count` counts the same
+function, so a total and a page cannot disagree.
 
 | `match_tier` | `matched_by` | How it matched |
 | --- | --- | --- |
