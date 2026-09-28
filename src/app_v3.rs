@@ -163,8 +163,14 @@ impl<C: YoutubeV3> V3App<C> {
                 collect_videos,
                 skip_existing,
                 skip_channel_refresh,
+                full,
                 ..
             } => {
+                // Incremental is the default for a re-harvest: the uploads
+                // playlist is ordered newest first, so a page that is entirely
+                // below the channel's waterline means everything after it is
+                // already stored. `--full` walks the lot.
+                let incremental = !full;
                 // The Data API has no notion of a channel tab, and several
                 // yt-dlp flags have no v3 equivalent. Saying nothing would let
                 // a run look complete while quietly doing a fraction of what
@@ -198,7 +204,7 @@ impl<C: YoutubeV3> V3App<C> {
                 }
 
                 let report = self
-                    .harvest_channel(&url, limit, collect_playlists, playlist_limit)
+                    .harvest_channel(&url, limit, collect_playlists, playlist_limit, incremental)
                     .await?;
                 Ok(report)
             }
@@ -217,6 +223,7 @@ impl<C: YoutubeV3> V3App<C> {
         limit: u64,
         collect_playlists: bool,
         playlist_limit: u64,
+        incremental: bool,
     ) -> anyhow::Result<ChannelRunReport> {
         let selector = parse_channel_selector(input).ok_or_else(|| {
             anyhow::anyhow!(
@@ -286,6 +293,34 @@ impl<C: YoutubeV3> V3App<C> {
             eprintln!("[v3]   token: {}...", &token[..token.len().min(24)]);
         }
 
+        // --- incremental boundary ---
+        //
+        // The uploads playlist is ordered newest first, so once a page is
+        // entirely at or below the waterline, everything after it is already
+        // stored. Stopping there is what makes a re-harvest cost O(new videos)
+        // rather than O(channel size) - and it is placed *before* the
+        // enrichment call, which is the part that costs quota.
+        //
+        // Armed only when the previous run reached the end of the channel. A
+        // truncated run records a watermark at the top of the gap it left, and
+        // trusting that would walk straight over the missing videos.
+        let (watermark, boundary_armed) = if incremental {
+            self.db.channel_harvest_watermark(&channel.id).await?
+        } else {
+            (None, false)
+        };
+        if !incremental {
+            eprintln!("[v3] --full: walking the whole uploads playlist");
+        } else if let Some(mark) = watermark {
+            eprintln!(
+                "[v3] incremental: will stop at a page published on or before {}",
+                mark.date_naive()
+            );
+        } else {
+            eprintln!("[v3] no usable waterline yet; walking the whole playlist this once");
+        }
+        let mut stopped_at_boundary = false;
+
         // --- page the uploads playlist, committing each page ---
         let mut pages = 0usize;
         let mut videos_written = 0u64;
@@ -311,6 +346,35 @@ impl<C: YoutubeV3> V3App<C> {
             if page.items.is_empty() {
                 complete = true;
                 break;
+            }
+
+            // The boundary test, before anything is written or enriched.
+            //
+            // Every item must be at or below the waterline. An item with no
+            // publish date cannot be shown to be old, and is treated as new:
+            // a false stop is unrecoverable, a missed stop costs one page.
+            if let Some(mark) = watermark {
+                if boundary_armed
+                    && page.items.iter().all(|item| {
+                        item.snippet
+                            .published_at
+                            .as_deref()
+                            .and_then(parse_timestamp)
+                            .is_some_and(|published| published <= mark)
+                    })
+                {
+                    eprintln!(
+                        "[v3] page {pages}: entirely at or before the waterline, stopping ({})",
+                        page.items.len()
+                    );
+                    stopped_at_boundary = true;
+                    // The channel *is* up to date; nothing above the waterline
+                    // was missed. Recorded as a complete run, because from here
+                    // on the next incremental harvest has the same waterline to
+                    // stop at.
+                    complete = true;
+                    break;
+                }
             }
 
             let mut rows: Vec<VideoRow> = Vec::new();
@@ -468,6 +532,18 @@ impl<C: YoutubeV3> V3App<C> {
                     token: None,
                 })
                 .await;
+        }
+
+        // The resume token and the waterline are different things, and this is
+        // where they meet. A boundary stop leaves no token because there is
+        // nothing to resume - the run reached the edge of what is missing. The
+        // waterline is left where it is, so the next run stops at the same
+        // place unless something newer has appeared above it.
+        if stopped_at_boundary {
+            eprintln!(
+                "[v3] caught up: stopped at the incremental boundary after {pages} page(s), \
+                 {videos_written} video(s) written"
+            );
         }
 
         if collect_playlists && complete {

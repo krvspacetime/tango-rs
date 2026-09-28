@@ -225,6 +225,7 @@ impl<B: YoutubeBackend> App<B> {
                 tab,
                 all_tabs,
                 skip_existing,
+                full,
                 skip_channel_refresh,
                 collect_playlists,
                 playlist_limit,
@@ -237,7 +238,11 @@ impl<B: YoutubeBackend> App<B> {
                     limit,
                     tab: &tab,
                     all_tabs,
-                    skip_existing,
+                    // Incremental is the default, so a refresh re-fetches only
+                    // what is new. `--full` and `--skip-existing` are the two
+                    // ways to change that, and the first is the newer,
+                    // clearer spelling.
+                    skip_existing: skip_existing || !full,
                     skip_channel_refresh,
                     collect_playlists,
                     playlist_limit,
@@ -389,8 +394,10 @@ impl<B: YoutubeBackend> App<B> {
             args.limit
         );
 
-        // Loaded once for the whole run. A resumed harvest should not re-spend
-        // 10-17s per video on rows that are already there.
+        // Loaded once for the whole run. A resumed or incremental harvest
+        // should not re-spend 10-17s per video on rows that are already there,
+        // and the check is before the extraction rather than after the write -
+        // skipping the write would still cost the call that produced it.
         let skip: HashSet<String> = if args.skip_existing {
             let existing = self.db.existing_video_ids().await?;
             eprintln!(

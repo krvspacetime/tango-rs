@@ -739,7 +739,8 @@ cargo run -- transcript "@veritasium" --limit 5 --dry-run
 | `--lang` | `en` | Repeatable, in preference order. `en:en-orig,en-US` gives an explicit variant order. |
 | `--source` | `manual_then_auto` | `manual_only`, `auto_only`, `manual_then_auto`, `auto_then_manual` |
 | `--match-mode` | `regional` | `exact` will not match an `en` request with an `en-GB` track |
-| `--skip-existing` | off | Resume: skip videos that already have a transcript |
+| `--skip-existing` | off | Resume: skip videos already stored |
+| `--full` | off | Harvests are **incremental by default**. See below. |
 | `--dry-run` | off | Report what would be fetched, from stored availability only. Contacts neither YouTube nor the database for writes. |
 
 Its own command rather than part of a harvest, for the same reason `categorize`
@@ -760,7 +761,30 @@ network cost.
    tracks that were on offer.
 4. **Fetches over HTTP, parses, stores.**
 
-### One yt-dlp call per video, not two
+### Incremental is the default
+
+A re-harvest does not re-walk the whole channel. The uploads playlist is ordered
+newest first, so a v3 run stops as soon as a page is entirely at or below
+`channels.latest_published_at`; a yt-dlp run skips videos already stored, which
+also skips the 10–17s extraction that would have fetched them. Pass `--full` to
+re-fetch everything.
+
+Measured on a 536-video channel:
+
+| | pages | time |
+| --- | --- | --- |
+| incremental, caught up | 1 | **2.9s** |
+| `--full` | 11 | 2m31s |
+
+The boundary is only armed when the previous run actually reached the end of the
+channel, which is why `last_full_sync_at` matters. A run stopped by `--limit`
+records a waterline at the top of the gap it left; trusting that would skip
+straight over the missing videos and report a truncated channel as complete. So a
+truncated run leaves the boundary disarmed and the next one walks the lot.
+
+The transcript command is incremental by construction already: it selects
+videos that have no stored transcript, and skips any the Data API said have no
+captions.
 
 The yt-dlp payload already carries a signed `timedtext` URL for every WebVTT
 track, so downloading the file is a plain `GET` — there is no need to invoke

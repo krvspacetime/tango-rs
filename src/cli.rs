@@ -241,6 +241,15 @@ pub struct ChannelCommand {
     pub skip_existing: bool,
 
     #[argh(switch)]
+    /// walk the whole channel instead of stopping at the incremental
+    /// boundary. harvests are incremental by default: the uploads playlist is
+    /// ordered newest first, so a run stops once a page is entirely older than
+    /// what is already stored. a yt-dlp run likewise skips videos it has, so
+    /// a refresh is cheap by default. use this to re-fetch everything, which is
+    /// what you want after a long gap or when suspecting drift.
+    pub full: bool,
+
+    #[argh(switch)]
     /// skip the channel metadata fetch. it costs one extra request but is what
     /// fills in the handle, subscriber count, and thumbnails.
     pub skip_channel_refresh: bool,
@@ -279,6 +288,7 @@ impl From<Subcommand> for Event {
                 all_tabs: cmd.all_tabs,
                 skip_existing: cmd.skip_existing,
                 skip_channel_refresh: cmd.skip_channel_refresh,
+                full: cmd.full,
                 collect_playlists: cmd.collect_playlists,
                 playlist_limit: cmd.playlist_limit,
                 collect_videos: cmd.collect_videos,

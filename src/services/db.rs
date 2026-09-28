@@ -245,6 +245,39 @@ impl DbService {
         Ok(result.rows_affected)
     }
 
+    /// The high-water mark an incremental harvest stops at.
+    ///
+    /// Returns `(latest_published_at, is_complete)` and the caller should only
+    /// act on the boundary when **both** are set. `is_complete` is the part
+    /// that is easy to get wrong: `latest_published_at` alone does not mean
+    /// "everything below this is stored". A previous run that hit `--limit`
+    /// records the newest video it saw and stops, so the watermark sits at the
+    /// top of a *partial* harvest. Stopping there would skip straight past the
+    /// gap and quietly report a truncated channel as complete.
+    pub async fn channel_harvest_watermark(
+        &self,
+        channel_id: &str,
+    ) -> anyhow::Result<(Option<chrono::DateTime<chrono::FixedOffset>>, bool)> {
+        let row = self
+            .db_conn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT c.latest_published_at, c.last_full_sync_at \
+                 FROM public.channels c WHERE c.id = $1",
+                [channel_id.into()],
+            ))
+            .await?;
+
+        let Some(row) = row else {
+            return Ok((None, false));
+        };
+        let latest: Option<chrono::DateTime<chrono::FixedOffset>> =
+            row.try_get("", "latest_published_at")?;
+        let last_full: Option<chrono::DateTime<chrono::FixedOffset>> =
+            row.try_get("", "last_full_sync_at")?;
+        Ok((latest, latest.is_some() && last_full.is_some()))
+    }
+
     /// Records that a channel has been completely harvested.
     ///
     /// `last_full_sync_at` is the only answer to "do I have everything from

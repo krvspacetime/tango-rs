@@ -317,7 +317,8 @@ cargo run -- channel "https://www.youtube.com/@example" `
 | `--playlist-limit` | `5` | |
 | `--collect-videos` | off | Videos per discovered playlist |
 | `--video-limit` | `5` | |
-| `--skip-existing` | off | Resume mode: skip videos already stored |
+| `--skip-existing` | off | Resume mode: skip videos already stored. Harvests are incremental by default; this is the older explicit spelling. |
+| `--full` | off | Re-fetch everything, ignoring what is already stored |
 | `--skip-channel-refresh` | off | Skip the `/about` metadata fetch |
 | `--output` | none | Opt-in. Per-tab files when several tabs are harvested. |
 
@@ -329,6 +330,12 @@ Each run also records which tab every video came from, and stamps
 [summary] tab videos: 25 harvested, 0 failed, 0 skipped, 25 linked to uploads playlist
 [summary] channel sync: complete - last_full_sync_at updated
 ```
+
+Harvests are **incremental by default**: a v3 run stops once a page is entirely
+older than `channels.latest_published_at`, and a yt-dlp run skips videos already
+stored — before the extraction, so the 10–17s call is skipped too. Pass `--full`
+to re-fetch everything. See
+[docs/commands.md](docs/commands.md#incremental-is-the-default).
 
 An **existing database** needs a one-time migration before these columns exist —
 see [docs/setup.md](docs/setup.md#3-database-schema).
