@@ -13,6 +13,7 @@ use crate::entities::transcript_document;
 use crate::entities::video;
 use crate::models::youtube::{ChannelAbout, PlaylistDetail, SubtitleAvailability, VideoRecord};
 use crate::models::youtube_v3::{ChannelDetails, PlaylistMemberRow, PlaylistRow, VideoRow};
+use crate::status::StatusReport;
 use crate::transcript::ParsedCue;
 
 pub struct DbService {
@@ -243,6 +244,97 @@ impl DbService {
             .exec(&self.db_conn)
             .await?;
         Ok(result.rows_affected)
+    }
+
+    /// The `UC...` id for an `@handle`, for a caller that has only the handle.
+    pub async fn channel_id_for_handle(&self, handle: &str) -> anyhow::Result<Option<String>> {
+        let row = self
+            .db_conn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT id FROM public.channels WHERE handle = $1",
+                [handle.to_string().into()],
+            ))
+            .await?;
+        match row {
+            Some(row) => Ok(Some(row.try_get("", "id")?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Totals for the whole database, or one channel.
+    ///
+    /// Two aggregates rather than seven counts, and the difference matters on a
+    /// remote instance: this is a status check, and it should not cost a round
+    /// trip per line item.
+    ///
+    /// `channel_id` of `None` means every channel. Written as one query with a
+    /// parameter so the two cases cannot drift apart.
+    pub async fn channel_status(&self, channel_id: Option<&str>) -> anyhow::Result<StatusReport> {
+        let sql = "SELECT \
+            (SELECT count(*) FROM public.channels c \
+              WHERE $1::text IS NULL OR c.id = $1) AS channels, \
+            (SELECT count(*) FROM public.channels c \
+              WHERE c.last_full_sync_at IS NOT NULL \
+                AND ($1::text IS NULL OR c.id = $1)) AS channels_fully_synced, \
+            (SELECT count(*) FROM public.videos v \
+              WHERE $1::text IS NULL OR v.channel_id = $1) AS videos, \
+            (SELECT count(*) FROM public.playlists p \
+              WHERE $1::text IS NULL OR p.channel_id = $1) AS playlists, \
+            (SELECT count(DISTINCT d.video_id) FROM public.video_transcript_documents d \
+              JOIN public.videos v ON v.id = d.video_id \
+              WHERE $1::text IS NULL OR v.channel_id = $1) AS videos_with_transcripts, \
+            -- Mirrors transcript_targets() exactly. It used to filter on
+            -- captions_available, which made this number disagree with what the
+            -- command would actually do - the same mistake 0015 fixed, in a
+            -- second place. A status that under-reports outstanding work is
+            -- worse than none.
+            (SELECT count(*) FROM public.videos v \
+              WHERE (v.subtitle_availability IS NULL \
+                 OR COALESCE(v.subtitle_availability->'manual_langs','[]'::jsonb) <> '[]'::jsonb \
+                 OR COALESCE(v.subtitle_availability->'auto_langs','[]'::jsonb) <> '[]'::jsonb) \
+                AND NOT EXISTS (SELECT 1 FROM public.video_transcript_documents d \
+                                 WHERE d.video_id = v.id) \
+                AND ($1::text IS NULL OR v.channel_id = $1)) AS transcripts_pending, \
+            (SELECT count(*) FROM public.videos v \
+              WHERE v.subtitle_availability IS NOT NULL \
+                AND COALESCE(v.subtitle_availability->'manual_langs','[]'::jsonb) = '[]'::jsonb \
+                AND COALESCE(v.subtitle_availability->'auto_langs','[]'::jsonb) = '[]'::jsonb \
+                AND ($1::text IS NULL OR v.channel_id = $1)) AS videos_no_captions, \
+            (SELECT count(*) FROM public.videos v \
+              WHERE v.captions_available IS FALSE \
+                AND v.subtitle_availability IS NULL \
+                AND ($1::text IS NULL OR v.channel_id = $1)) AS videos_unchecked_creator_captions";
+
+        let row = self
+            .db_conn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                sql,
+                [channel_id.map(str::to_string).into()],
+            ))
+            .await?;
+
+        let Some(row) = row else {
+            return Ok(StatusReport::default());
+        };
+
+        // Every count is a `bigint`, and sqlx-postgres has no u64 codec.
+        let read = |name: &str| -> anyhow::Result<u64> {
+            let v: i64 = row.try_get("", name)?;
+            Ok(v.max(0) as u64)
+        };
+
+        Ok(StatusReport {
+            channels: read("channels")?,
+            channels_fully_synced: read("channels_fully_synced")?,
+            videos: read("videos")?,
+            playlists: read("playlists")?,
+            videos_with_transcripts: read("videos_with_transcripts")?,
+            transcripts_pending: read("transcripts_pending")?,
+            videos_no_captions: read("videos_no_captions")?,
+            videos_unchecked_creator_captions: read("videos_unchecked_creator_captions")?,
+        })
     }
 
     /// The high-water mark an incremental harvest stops at.
@@ -675,9 +767,21 @@ impl DbService {
     /// Accepts a `UC...` id or an `@handle`; a URL is reduced by the caller to
     /// one of those first, so both are matched in the same query.
     ///
-    /// `captions_available IS DISTINCT FROM false` is the whole point of the
-    /// column: `false` is the one value that means "do not spend a yt-dlp call
-    /// on this". `NULL` is unknown, and unknown is worth attempting.
+    /// The filter is *not* `captions_available IS DISTINCT FROM false`, and
+    /// that is a correction rather than a preference.
+    ///
+    /// `captions_available` comes from the Data API's `contentDetails.caption`,
+    /// which reports whether the **creator published** caption tracks. It says
+    /// nothing about YouTube's auto-generated ones, and most videos with any
+    /// speech at all have those. Verified on the dev database: of 151 videos
+    /// marked false, every one checked had `en` and `en-orig` auto-captions.
+    /// Skipping on that column silently refuses to fetch transcripts that are
+    /// there.
+    ///
+    /// What *does* settle it is having looked: a stored `subtitle_availability`
+    /// with both lists empty means yt-dlp found nothing. Everything else is
+    /// either known to have captions or never examined, and both are worth the
+    /// call.
     pub async fn transcript_targets(
         &self,
         channel: &str,
@@ -695,7 +799,9 @@ impl DbService {
              FROM public.videos v \
              JOIN public.channels c ON c.id = v.channel_id \
              WHERE (c.id = $1 OR c.handle = $1) \
-               AND v.captions_available IS DISTINCT FROM false \
+               AND (v.subtitle_availability IS NULL \
+                 OR COALESCE(v.subtitle_availability->'manual_langs', '[]'::jsonb) <> '[]'::jsonb \
+                 OR COALESCE(v.subtitle_availability->'auto_langs',  '[]'::jsonb) <> '[]'::jsonb) \
                {skip} \
              ORDER BY v.published_at DESC \
              LIMIT $2::int"

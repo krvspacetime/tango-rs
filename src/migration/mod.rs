@@ -34,6 +34,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_0012_transcript_seek_position::Migration),
             Box::new(m20260101_0013_backfill_captions_available::Migration),
             Box::new(m20260101_0014_search_count::Migration),
+            Box::new(m20260101_0015_captions_available_meaning::Migration),
         ]
     }
 }
@@ -83,3 +84,4 @@ pub mod m20260101_0011_search_transcripts;
 pub mod m20260101_0012_transcript_seek_position;
 pub mod m20260101_0013_backfill_captions_available;
 pub mod m20260101_0014_search_count;
+pub mod m20260101_0015_captions_available_meaning;

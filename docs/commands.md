@@ -649,6 +649,36 @@ No threshold separates a genuine typo from nonsense. For a well-formed query,
 cargo run -- search "spider web" --no-fuzzy
 ```
 
+## status
+
+What is in the database, and what is still missing. Read-only, two aggregate
+queries, no per-row work.
+
+```powershell
+cargo run -- status                    # every channel
+cargo run -- status "@veritasium"      # or a UC... id, or a channel URL
+```
+
+```text
+status: all channels (233.2ms)
+  channels                   1
+    fully harvested           1
+  videos                     536
+  playlists                  1
+  transcripts stored          179
+  transcripts outstanding     357
+  looked, no captions at all  0
+  creator captions unchecked  78
+```
+
+The three transcript buckets are disjoint and add up to the video count. The
+`creator captions unchecked` row is a data-quality note rather than a work
+bucket — those videos are already inside `outstanding`, because a missing creator
+caption track says nothing about auto-generated ones.
+
+A channel that is not `fully harvested` stopped before the end, so its video list
+may be partial — `last_full_sync_at` is what that means.
+
 ## migrate
 
 Applies, inspects, or reverts schema migrations. Covered in full in

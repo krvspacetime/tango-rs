@@ -27,6 +27,13 @@ pub struct Args {
     /// backend engine to use: 'ytdlp' or 'v3' (default: ytdlp).
     pub backend: YoutubeBackendType,
 
+    #[argh(option)]
+    /// database profile, by name. resolves to the DB_URL_<PROFILE> environment
+    /// variable, e.g. --profile staging reads DB_URL_STAGING. with no profile,
+    /// DB_URL or the individual DB_* settings are used. picks which database a
+    /// command talks to; it does not copy data between databases.
+    pub profile: Option<String>,
+
     #[argh(subcommand)]
     pub subcommand: Subcommand,
 }
@@ -42,6 +49,7 @@ pub enum Subcommand {
     Search(SearchCommand),
     Doctor(DoctorCommand),
     Transcript(TranscriptCommand),
+    Status(StatusCommand),
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -78,6 +86,15 @@ pub struct TranscriptCommand {
     /// report what would be fetched, using stored availability only. contacts
     /// neither YouTube nor the database for writes.
     pub dry_run: bool,
+}
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "status")]
+/// What is in the database, and what is still missing.
+pub struct StatusCommand {
+    #[argh(positional)]
+    /// channel handle, UC... id, or channel URL. omit for every channel.
+    pub channel: Option<String>,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -270,7 +287,8 @@ impl From<Subcommand> for Event {
             | Subcommand::Categorize(_)
             | Subcommand::Search(_)
             | Subcommand::Doctor(_)
-            | Subcommand::Transcript(_) => unreachable!("handled before dispatch"),
+            | Subcommand::Transcript(_)
+            | Subcommand::Status(_) => unreachable!("handled before dispatch"),
             Subcommand::Video(cmd) => Event::HarvestVideo {
                 url: cmd.url,
                 output: cmd.output,

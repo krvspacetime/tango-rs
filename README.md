@@ -48,6 +48,42 @@ does not download media or caption files.
 
 No YouTube API key is needed. This tool uses yt-dlp, not the Data API.
 
+## Profiles and environments
+
+`--profile <name>` picks which database a command talks to. It resolves to the
+`DB_URL_<PROFILE>` environment variable, uppercased:
+
+```dotenv
+DB_URL=postgresql://tango:…@localhost:5432/tango
+DB_URL_STAGING=postgresql://tango:…@staging.example/tango
+DB_URL_PROD=postgresql://tango:…@prod.example/tango
+```
+
+```powershell
+cargo run -- status                      # the default database
+cargo run -- --profile staging status    # DB_URL_STAGING
+```
+
+A convention rather than a config file, on purpose: the only thing that differs
+between environments is the connection string, so a `tango-rs.yaml` would hold a
+list of environment-variable names, which is what this is. If profiles ever need
+more than a URL, a file starts earning its place.
+
+**This does not copy data between databases.** To get a second environment, use
+the tools that already do this well:
+
+```bash
+# clone dev into staging, data and schema together
+pg_dump "$DB_URL" | psql "$DB_URL_STAGING"
+
+# a fresh environment is one migration away from usable
+cargo run -- --profile staging migrate
+```
+
+`tango-api` takes the same profiles through `TANGO_PROFILE`, so the two can be
+pointed at different databases — worth knowing when the API and the CLI are on
+dev and staging respectively.
+
 ## Quick start
 
 ### 1. PostgreSQL

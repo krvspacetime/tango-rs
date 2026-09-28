@@ -11,6 +11,7 @@ mod migration;
 mod models;
 mod search;
 mod services;
+mod status;
 mod transcript;
 
 use crate::app::App;
@@ -257,6 +258,18 @@ async fn run_transcript(config: &AppConfig, cmd: cli::TranscriptCommand) -> anyh
     Ok(())
 }
 
+/// Reports what is in the database and what is still missing.
+///
+/// Read-only and cheap - two aggregates. This is the question a backfill, a
+/// refresh, or an interrupted harvest leaves behind, and until now the only way
+/// to answer it was SQL.
+async fn run_status(config: &AppConfig, cmd: cli::StatusCommand) -> anyhow::Result<()> {
+    let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
+    let reader = crate::status::StatusReader::new(std::sync::Arc::new(DbService::new(db)));
+    reader.read(cmd.channel.as_deref()).await?;
+    Ok(())
+}
+
 /// Reports whether this install actually works, one layer at a time.
 ///
 /// Exits non-zero when something is broken, so it can gate a deploy or a cron
@@ -274,12 +287,17 @@ async fn run_doctor(config: &AppConfig) -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // 1. Load configuration
-    let config = AppConfig::load()?;
-
-    // 2. Parse CLI options using argh
+    // 1. Parse CLI options first. The profile flag selects the database, so
+    //    configuration cannot be assembled until the arguments are known.
+    //    Nothing here depends on `.env`, which is loaded with the config.
     let args: cli::Args = argh::from_env();
     let backend = args.backend;
+
+    // 2. Load configuration
+    let config = AppConfig::load(args.profile.as_deref())?;
+    if let Some(name) = config.profile_name() {
+        eprintln!("[profile] {name}");
+    }
 
     // 3. Migrations and categorization do not go through the harvest
     //    dispatcher: migrate needs only a database, categorize only yt-dlp.
@@ -289,6 +307,7 @@ async fn main() -> anyhow::Result<()> {
         cli::Subcommand::Search(cmd) => return run_search(&config, cmd).await,
         cli::Subcommand::Doctor(_) => return run_doctor(&config).await,
         cli::Subcommand::Transcript(cmd) => return run_transcript(&config, cmd).await,
+        cli::Subcommand::Status(cmd) => return run_status(&config, cmd).await,
         other => Event::from(other),
     };
 

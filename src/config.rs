@@ -6,65 +6,22 @@ use std::path::{Path, PathBuf};
 /// finished URL is needed downstream, so the individual parts are not exposed.
 pub struct AppConfig {
     db_url: String,
+    /// The profile the URL came from, for logging. None means the default.
+    profile: Option<String>,
     yt_dlp: PathBuf,
     youtube_api_key: Option<String>,
 }
 
 impl AppConfig {
-    pub fn load() -> Result<Self> {
+    /// `profile` selects a database by name; see [`resolve_db_url`].
+    pub fn load(profile: Option<&str>) -> Result<Self> {
         let _ = dotenvy::dotenv();
 
-        let db_username = std::env::var("DB_USERNAME").unwrap_or_default();
-        let db_password = std::env::var("DB_PASSWORD").ok();
-        let db_name = std::env::var("DB_NAME").unwrap_or_default();
-        let db_host = std::env::var("DB_HOST").unwrap_or_else(|_| DEFAULT_DB_HOST.to_string());
-        let db_port = std::env::var("DB_PORT")
-            .ok()
-            .map(|p| p.parse())
-            .transpose()?;
-
-        // Ignored when DB_URL is set: a full URL carries its own parameters.
-        let db_sslmode = match std::env::var("DB_SSLMODE") {
-            Ok(mode) => {
-                let mode = mode.trim().to_lowercase();
-                // Validated because a typo here fails as a connection error
-                // deep in sqlx, where the cause is not obvious. `disable` is
-                // included for local development only.
-                const VALID: [&str; 5] = ["disable", "allow", "prefer", "require", "verify-ca"];
-                anyhow::ensure!(
-                    VALID.contains(&mode.as_str()),
-                    "DB_SSLMODE={mode} is not a valid libpq sslmode. Use one of: {}",
-                    VALID.join(", ")
-                );
-                Some(mode)
-            }
-            Err(_) => None,
-        };
-
-        let db_url = match std::env::var("DB_URL") {
-            Ok(url) => url,
-            Err(_) => {
-                if db_username.is_empty() {
-                    return Err(anyhow!("Missing DB_USERNAME"));
-                }
-
-                if db_name.is_empty() {
-                    return Err(anyhow!("Missing DB_NAME"));
-                }
-
-                build_db_url(
-                    &db_username,
-                    db_password.as_deref(),
-                    &db_host,
-                    db_port,
-                    &db_name,
-                    db_sslmode.as_deref(),
-                )
-            }
-        };
+        let (db_url, profile) = resolve_db_url(profile)?;
 
         Ok(Self {
             db_url,
+            profile,
             yt_dlp: resolve_ytdlp().unwrap_or_else(|_| PathBuf::from(DEFAULT_YTDLP)),
             youtube_api_key: std::env::var("YOUTUBE_API_KEY")
                 .ok()
@@ -90,6 +47,11 @@ impl AppConfig {
         &self.db_url
     }
 
+    /// The profile in use, for the startup line. None is the default database.
+    pub fn profile_name(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+
     pub fn yt_dlp(&self) -> &Path {
         &self.yt_dlp
     }
@@ -98,6 +60,81 @@ impl AppConfig {
     /// `require_youtube_api_key` would force a caller to handle.
     pub fn youtube_api_key_present(&self) -> bool {
         self.youtube_api_key.is_some()
+    }
+}
+
+/// Resolves the connection string, and which profile it came from.
+///
+/// A profile is a name for a database, resolved by convention rather than a
+/// config file: `--profile staging` reads `DB_URL_STAGING`, uppercased. With no
+/// profile it is the existing `DB_URL` / `DB_*` behaviour, unchanged.
+///
+/// A convention rather than a `tango-rs.yaml` on purpose. The only thing that
+/// differs between environments is the connection string, so a config file
+/// would hold a list of environment-variable names - which is what this is,
+/// without a file to keep in sync. If profiles ever need more than a URL (a
+/// table prefix, say), that is when a file starts earning its place.
+///
+/// Deliberately *not* a push mechanism. A profile here chooses which database a
+/// command talks to; it does not copy anything between them. To put data in a
+/// second environment, harvest once and point the same code at it - or use
+/// `pg_dump`, which is the right tool and needs nothing from this project.
+fn resolve_db_url(profile: Option<&str>) -> Result<(String, Option<String>)> {
+    if let Some(name) = profile {
+        let key = format!("DB_URL_{}", name.to_uppercase().replace('-', "_"));
+        return match std::env::var(&key) {
+            Ok(url) if !url.trim().is_empty() => Ok((url, Some(name.to_string()))),
+            _ => Err(anyhow!(
+                "profile {name:?} needs {key} in the environment. \
+                 A profile is a name for a database: set {key} to its connection string, \
+                 or drop --profile to use DB_URL."
+            )),
+        };
+    }
+
+    let db_username = std::env::var("DB_USERNAME").unwrap_or_default();
+    let db_password = std::env::var("DB_PASSWORD").ok();
+    let db_name = std::env::var("DB_NAME").unwrap_or_default();
+    let db_host = std::env::var("DB_HOST").unwrap_or_else(|_| DEFAULT_DB_HOST.to_string());
+    let db_port = std::env::var("DB_PORT")
+        .ok()
+        .map(|p| p.parse())
+        .transpose()?;
+
+    // Ignored when DB_URL is set: a full URL carries its own parameters.
+    let db_sslmode = match std::env::var("DB_SSLMODE") {
+        Ok(mode) => {
+            let mode = mode.trim().to_lowercase();
+            // Validated because a typo here fails as a connection error deep in
+            // sqlx, where the cause is not obvious.
+            const VALID: [&str; 5] = ["disable", "allow", "prefer", "require", "verify-ca"];
+            anyhow::ensure!(
+                VALID.contains(&mode.as_str()),
+                "DB_SSLMODE={mode} is not a valid libpq sslmode. Use one of: {}",
+                VALID.join(", ")
+            );
+            Some(mode)
+        }
+        Err(_) => None,
+    };
+
+    match std::env::var("DB_URL") {
+        Ok(url) => Ok((url, None)),
+        Err(_) => {
+            anyhow::ensure!(!db_username.is_empty(), "Missing DB_USERNAME");
+            anyhow::ensure!(!db_name.is_empty(), "Missing DB_NAME");
+            Ok((
+                build_db_url(
+                    &db_username,
+                    db_password.as_deref(),
+                    &db_host,
+                    db_port,
+                    &db_name,
+                    db_sslmode.as_deref(),
+                ),
+                None,
+            ))
+        }
     }
 }
 
