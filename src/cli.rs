@@ -28,6 +28,12 @@ pub struct Args {
     pub backend: YoutubeBackendType,
 
     #[argh(option)]
+    /// seconds any single yt-dlp invocation may take. default 120, or
+    /// YTDL_TIMEOUT. raise it for a very large channel tab, where listing
+    /// thousands of entries can outlast the default and fails the whole run.
+    pub timeout: Option<u64>,
+
+    #[argh(option)]
     /// database profile, by name. resolves to the DB_URL_<PROFILE> environment
     /// variable, e.g. --profile staging reads DB_URL_STAGING. with no profile,
     /// DB_URL or the individual DB_* settings are used. picks which database a
@@ -57,12 +63,42 @@ pub enum Subcommand {
 /// Fetch and index transcripts for a channel's harvested videos.
 pub struct TranscriptCommand {
     #[argh(positional)]
-    /// channel handle, UC... id, or channel URL.
-    pub channel: String,
+    /// channel handle, UC... id, or channel URL. optional, so the other
+    /// filters can be used on their own - --id needs no channel at all.
+    pub channel: Option<String>,
 
     #[argh(option, default = "5")]
     /// how many videos to attempt. (default: 5)
     pub limit: u64,
+
+    #[argh(option)]
+    /// only these videos, by id. repeatable. bypasses the channel, so
+    /// `--id` alone is valid.
+    pub id: Vec<String>,
+
+    #[argh(option)]
+    /// only videos from these channel tabs: videos, shorts, live, playlists.
+    /// repeatable. NOTE: only the yt-dlp backend records a tab, so this
+    /// matches nothing on a v3-harvested channel - see the README.
+    pub tab: Vec<String>,
+
+    #[argh(option)]
+    /// keep only videos whose title contains this, case-insensitive. same
+    /// phrases as the channel harvest's --include.
+    pub include: Vec<String>,
+
+    #[argh(option)]
+    /// drop videos whose title contains this. applied after --include.
+    pub exclude: Vec<String>,
+
+    #[argh(option)]
+    /// only videos at least this many seconds long. skips the short filler
+    /// that is rarely worth a transcript fetch.
+    pub min_duration: Option<u32>,
+
+    #[argh(option)]
+    /// only videos at most this many seconds long.
+    pub max_duration: Option<u32>,
 
     #[argh(option)]
     /// language to fetch, repeatable, in preference order. defaults to en.

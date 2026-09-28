@@ -48,6 +48,16 @@ impl VideoFilter {
         self.include.is_empty() && self.exclude.is_empty()
     }
 
+    /// The normalised phrases, for callers that need them in SQL rather than
+    /// in Rust - the transcript filter, where `LIMIT` has to count survivors.
+    pub fn include_phrases(&self) -> &[String] {
+        &self.include
+    }
+
+    pub fn exclude_phrases(&self) -> &[String] {
+        &self.exclude
+    }
+
     /// Whether a title survives the filter.
     ///
     /// An empty include list means "no opinion", so a video is kept unless an

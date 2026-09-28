@@ -61,10 +61,16 @@ pub struct YtdlpBackend {
 }
 
 impl YtdlpBackend {
-    pub fn new(yt_dlp_path: PathBuf) -> Self {
+    /// A backend, optionally with a different per-invocation ceiling.
+    ///
+    /// The 120s default is generous for a single video and wrong for a big
+    /// channel tab: a listing that enumerates thousands of entries can exceed it,
+    /// and exceeding it is a hard failure of the whole run rather than of one
+    /// video. `None` keeps the default; see `--timeout` and `YTDL_TIMEOUT`.
+    pub fn with_timeout(yt_dlp_path: PathBuf, timeout: Option<Duration>) -> Self {
         Self {
             yt_dlp_path,
-            timeout: DEFAULT_TIMEOUT,
+            timeout: timeout.unwrap_or(DEFAULT_TIMEOUT),
         }
     }
 

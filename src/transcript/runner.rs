@@ -50,6 +50,7 @@ use crate::services::youtube::subtitle_policy::{
 use crate::services::youtube::ytdlp::YtdlpBackend;
 use crate::transcript::fetch::{fetch_caption, is_recoverable};
 use crate::transcript::{deduplicate_blocks, parse_vtt_cues};
+use crate::transcript_filter::TranscriptFilter;
 
 /// How far to let a run get before stopping, and what to ask for.
 pub struct TranscriptOptions {
@@ -95,20 +96,21 @@ pub struct TranscriptRunner {
 }
 
 impl TranscriptRunner {
-    pub fn new(db: Arc<DbService>, ytdlp_path: PathBuf) -> Self {
+    pub fn new(
+        db: Arc<DbService>,
+        ytdlp_path: PathBuf,
+        timeout: Option<std::time::Duration>,
+    ) -> Self {
         Self {
-            backend: YtdlpBackend::new(ytdlp_path),
+            backend: YtdlpBackend::with_timeout(ytdlp_path, timeout),
             db,
         }
     }
 
-    /// Fetches and indexes transcripts for a channel's videos.
-    ///
-    /// `channel` is a `UC...` id or an `@handle`; URLs are reduced to one of
-    /// those by the caller, as `categorize` does.
+    /// Fetches and indexes transcripts for the videos the filter selects.
     pub async fn run(
         &self,
-        channel: &str,
+        filter: &TranscriptFilter,
         options: &TranscriptOptions,
     ) -> anyhow::Result<TranscriptReport> {
         let start = Instant::now();
@@ -116,7 +118,7 @@ impl TranscriptRunner {
 
         let targets = self
             .db
-            .transcript_targets(channel, options.limit, options.skip_existing)
+            .transcript_targets(filter, options.limit, options.skip_existing)
             .await?;
         let mut report = TranscriptReport {
             targeted: targets.len() as u64,
@@ -125,15 +127,15 @@ impl TranscriptRunner {
 
         if targets.is_empty() {
             eprintln!(
-                "[summary] {channel}: no videos to attempt ({:.1?}). Harvest the channel first, or \
-                 every video it knows about is marked as having no captions.",
+                "[summary] no videos matched ({:.1?}). Check the filter, harvest the channel \
+                 first, or note that videos the Data API reports as caption-less are skipped.",
                 start.elapsed()
             );
             return Ok(report);
         }
 
         eprintln!(
-            "[transcript] {channel}: {} video(s) to attempt, languages [{}], policy {}, match {}",
+            "[transcript] {} video(s) to attempt, languages [{}], policy {}, match {}",
             report.targeted,
             // The resolved specs, not the raw flags: with no --lang the list is
             // empty and the default to `en` happens during parsing, so logging

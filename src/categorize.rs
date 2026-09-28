@@ -60,9 +60,13 @@ pub struct CategorizeReport {
 }
 
 impl Categorizer {
-    pub fn new(db: Arc<DbService>, ytdlp_path: std::path::PathBuf) -> Self {
+    pub fn new(
+        db: Arc<DbService>,
+        ytdlp_path: std::path::PathBuf,
+        timeout: Option<std::time::Duration>,
+    ) -> Self {
         Self {
-            backend: YtdlpBackend::new(ytdlp_path),
+            backend: YtdlpBackend::with_timeout(ytdlp_path, timeout),
             db,
         }
     }

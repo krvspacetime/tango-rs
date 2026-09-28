@@ -15,6 +15,7 @@ use crate::models::youtube::{ChannelAbout, PlaylistDetail, SubtitleAvailability,
 use crate::models::youtube_v3::{ChannelDetails, PlaylistMemberRow, PlaylistRow, VideoRow};
 use crate::status::StatusReport;
 use crate::transcript::ParsedCue;
+use crate::transcript_filter::TranscriptFilter;
 
 pub struct DbService {
     db_conn: DatabaseConnection,
@@ -807,27 +808,29 @@ impl DbService {
     /// call.
     pub async fn transcript_targets(
         &self,
-        channel: &str,
+        filter: &TranscriptFilter,
         limit: u64,
         skip_existing: bool,
     ) -> anyhow::Result<Vec<TranscriptTarget>> {
         let skip = if skip_existing {
-            "AND NOT EXISTS (SELECT 1 FROM public.video_transcript_documents d \
-             WHERE d.video_id = v.id)"
+            "AND NOT EXISTS (SELECT 1 FROM public.video_transcript_documents d              WHERE d.video_id = v.id)"
         } else {
             ""
         };
+        // The filter's clause and its placeholders are built together, so they
+        // cannot drift out of step.
+        let (clause, filter_values) = filter.where_clause();
+
+        let mut values = filter_values;
+        values.push((limit as i64).into());
+        // The limit's own placeholder, not a hardcoded `$1`. The filter
+        // occupies `$1..$n`, and a fixed `$1` here collides with its first
+        // value: `--min-duration 600` silently became "limit 600" instead of
+        // erroring, which looks like a large result set rather than a bug.
+        let limit_pos = values.len();
+
         let sql = format!(
-            "SELECT v.id, v.subtitle_availability, v.captions_available \
-             FROM public.videos v \
-             JOIN public.channels c ON c.id = v.channel_id \
-             WHERE (c.id = $1 OR c.handle = $1) \
-               AND (v.subtitle_availability IS NULL \
-                 OR COALESCE(v.subtitle_availability->'manual_langs', '[]'::jsonb) <> '[]'::jsonb \
-                 OR COALESCE(v.subtitle_availability->'auto_langs',  '[]'::jsonb) <> '[]'::jsonb) \
-               {skip} \
-             ORDER BY v.published_at DESC \
-             LIMIT $2::int"
+            "SELECT v.id, v.subtitle_availability, v.captions_available              FROM public.videos v              JOIN public.channels c ON c.id = v.channel_id              WHERE TRUE                AND (v.subtitle_availability IS NULL                  OR COALESCE(v.subtitle_availability->'manual_langs', '[]'::jsonb) <> '[]'::jsonb                  OR COALESCE(v.subtitle_availability->'auto_langs',  '[]'::jsonb) <> '[]'::jsonb)                {clause}                {skip}              ORDER BY v.published_at DESC              LIMIT ${limit_pos}",
         );
 
         let rows = self
@@ -835,7 +838,7 @@ impl DbService {
             .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 &sql,
-                [channel.into(), (limit as i64).into()],
+                values,
             ))
             .await
             .map_err(|e| anyhow::anyhow!("could not list transcript targets: {e}"))?;

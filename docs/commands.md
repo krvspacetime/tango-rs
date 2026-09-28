@@ -43,6 +43,7 @@ cargo build --release
 
 | Option | Values | Default | Notes |
 | --- | --- | --- | --- |
+| `--timeout <s>` | `120` | Ceiling on any single yt-dlp invocation. Also `YTDL_TIMEOUT`. Raise it for a very large channel tab, whose listing can outlast the default and fails the whole run. |
 | `--backend` | `ytdlp`, `yt-dlp`, `v3`, `youtube-v3` | `ytdlp` | `v3` needs `YOUTUBE_API_KEY` and is implemented for channel harvests only. See [Backends](#backends). |
 | `--help`, `help` | — | — | Requires a valid `.env` to be present. See [setup.md](setup.md#53-startup-ordering-gotcha). |
 
@@ -553,6 +554,12 @@ cargo run -- search "spider web"
 | `--exact` | off | Literal substring on the title, skipping full-text search |
 | `--lang` | `english` | PostgreSQL text search configuration |
 | `--no-fuzzy` | off | Full-text only; drops the trigram tier |
+| `--id <video_id>` | — | Repeatable. Only these videos |
+| `--tab <tab>` | — | Repeatable. `videos`, `shorts`, `live`, `playlists` |
+| `--include <phrase>` | — | Repeatable. Title contains this |
+| `--exclude <phrase>` | — | Repeatable. Title does not contain this |
+| `--min-duration <s>` | — | At least this many seconds long |
+| `--max-duration <s>` | — | At most this many seconds long |
 | `--no-transcripts` | off | Skip transcripts |
 | `--json` | off | Machine-readable output |
 
@@ -819,6 +826,39 @@ Its own command rather than part of a harvest, for the same reason `categorize`
 is one: transcripts cost a yt-dlp call per video, and a `--backend v3` run that
 quietly shelled out to yt-dlp would make the backend choice a lie and hide a
 network cost.
+
+### Filtering a transcript run
+
+Transcripts are the most expensive thing this tool does — about 12s a video, most
+of it a yt-dlp call — so narrowing the set is worth more here than anywhere else.
+Every filter is optional and they all combine:
+
+```powershell
+cargo run -- transcript "@example" --tab shorts --max-duration 300
+cargo run -- transcript --id VKlulHwMxgU --id hPoJWjJ9Ao8
+cargo run -- transcript --include "game of thrones" --exclude "trailer"
+```
+
+The channel is now optional, so `--id` alone is valid. That was the obvious
+command and the old required argument made it impossible.
+
+Title phrases are case-insensitive and matched in SQL via `ILIKE '%x%'`, which
+the existing `videos_title_trgm_idx` serves. They are matched in the query rather
+than in Rust because `LIMIT` has to count *surviving* videos — filtering
+afterwards returns fewer than asked for exactly when the filter is selective,
+which is when you asked for more. Wildcards in a phrase are escaped, so `100%`
+does not match everything.
+
+**`--tab` matches almost nothing on a v3-harvested channel.** The Data API has
+no notion of tabs, so a v3 harvest leaves `source_tab` NULL. On the dev database
+528 of 544 videos have a NULL tab for exactly that reason; only the 16 harvested
+with yt-dlp have one.
+
+| filter | column | populated by v3 | by yt-dlp |
+| --- | --- | --- | --- |
+| `--tab` | `source_tab` | **no** | yes |
+| `--min/--max-duration` | `duration_seconds` | yes | yes |
+| `--include` / `--exclude` | `title` | yes | yes |
 
 ### What it does per video
 

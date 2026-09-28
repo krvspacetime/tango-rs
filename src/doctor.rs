@@ -93,7 +93,12 @@ pub async fn run(config: &AppConfig) -> Report {
     let mut report = Report::default();
 
     // --- yt-dlp ---
-    let backend = YtdlpBackend::new(config.yt_dlp().to_path_buf());
+    // Ten seconds: `--version` is a local process launch, not a network call,
+    // and doctor's own budget is the point.
+    let backend = YtdlpBackend::with_timeout(
+        config.yt_dlp().to_path_buf(),
+        Some(std::time::Duration::from_secs(10)),
+    );
     match backend.version().await {
         Ok(version) => report.push(Check::new("yt-dlp", Status::Ok, version)),
         Err(e) => {

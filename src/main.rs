@@ -14,6 +14,7 @@ mod search;
 mod services;
 mod status;
 mod transcript;
+mod transcript_filter;
 
 use crate::app::App;
 use crate::app_v3::V3App;
@@ -99,11 +100,16 @@ async fn run_migrate(config: &AppConfig, cmd: cli::MigrateCommand) -> anyhow::Re
 /// Uses yt-dlp deliberately: the Data API cannot identify Shorts, so this is
 /// the only way to get the fact. Kept out of the harvest path so a v3 run
 /// never silently depends on yt-dlp.
-async fn run_categorize(config: &AppConfig, cmd: cli::CategorizeCommand) -> anyhow::Result<()> {
+async fn run_categorize(
+    config: &AppConfig,
+    cmd: cli::CategorizeCommand,
+    timeout: Option<std::time::Duration>,
+) -> anyhow::Result<()> {
     let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
     let categorizer = crate::categorize::Categorizer::new(
         std::sync::Arc::new(DbService::new(db)),
         config.yt_dlp().to_path_buf(),
+        timeout,
     );
     let report = categorizer.mark_shorts(&cmd.channel).await?;
 
@@ -208,21 +214,46 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
 /// call per video, and a `--backend v3` run that silently shelled out to
 /// yt-dlp would make the backend choice a lie and hide a network cost. Same
 /// reasoning as `categorize`.
-async fn run_transcript(config: &AppConfig, cmd: cli::TranscriptCommand) -> anyhow::Result<()> {
+async fn run_transcript(
+    config: &AppConfig,
+    cmd: cli::TranscriptCommand,
+    timeout: Option<std::time::Duration>,
+) -> anyhow::Result<()> {
     // The channel may arrive as a URL, which the selector cannot read. Reduce
-    // it to an id or a handle first, the way `categorize` does.
-    let selector = crate::services::youtube::v3::selector::parse_channel_selector(&cmd.channel)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "could not read a channel id or handle from {:?}. Expected a UC... id, an \
-                 @handle, or a channel URL.",
-                cmd.channel
-            )
-        })?;
-    let key = match selector {
-        crate::services::youtube::v3::selector::ChannelSelector::Handle(handle) => handle,
-        crate::services::youtube::v3::selector::ChannelSelector::Id(id) => id,
+    // it to an id or a handle first, the way `categorize` does. Optional,
+    // because --id alone needs no channel.
+    let channel = match cmd.channel.as_deref() {
+        None => None,
+        Some(input) => {
+            let selector = crate::services::youtube::v3::selector::parse_channel_selector(input)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "could not read a channel id or handle from {input:?}. Expected a                          UC... id, an @handle, or a channel URL."
+                    )
+                })?;
+            Some(match selector {
+                crate::services::youtube::v3::selector::ChannelSelector::Handle(handle) => handle,
+                crate::services::youtube::v3::selector::ChannelSelector::Id(id) => id,
+            })
+        }
     };
+
+    let filter = crate::transcript_filter::TranscriptFilter::new(
+        channel.as_deref(),
+        &cmd.id,
+        &cmd.tab,
+        &cmd.include,
+        &cmd.exclude,
+        cmd.min_duration,
+        cmd.max_duration,
+    );
+    if filter.is_empty() {
+        eprintln!(
+            "[transcript] no filter given, so this run spans the whole database up to --limit"
+        );
+    } else {
+        eprintln!("[transcript] filter: {filter}");
+    }
 
     let source_policy: crate::services::youtube::subtitle_policy::SubtitleSourcePolicy = cmd
         .source
@@ -237,11 +268,12 @@ async fn run_transcript(config: &AppConfig, cmd: cli::TranscriptCommand) -> anyh
     let runner = crate::transcript::runner::TranscriptRunner::new(
         std::sync::Arc::new(DbService::new(db)),
         config.yt_dlp().to_path_buf(),
+        timeout,
     );
 
     let report = runner
         .run(
-            &key,
+            &filter,
             &crate::transcript::runner::TranscriptOptions {
                 limit: cmd.limit,
                 languages: cmd.lang,
@@ -296,6 +328,15 @@ async fn main() -> anyhow::Result<()> {
 
     // 2. Load configuration
     let config = AppConfig::load(args.profile.as_deref())?;
+    // `None` means "use the default", so the 120s lives in exactly one place.
+    let timeout: Option<std::time::Duration> = args
+        .timeout
+        .or_else(|| {
+            std::env::var("YTDL_TIMEOUT")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+        })
+        .map(std::time::Duration::from_secs);
     if let Some(name) = config.profile_name() {
         eprintln!("[profile] {name}");
     }
@@ -304,10 +345,10 @@ async fn main() -> anyhow::Result<()> {
     //    dispatcher: migrate needs only a database, categorize only yt-dlp.
     let event = match args.subcommand {
         cli::Subcommand::Migrate(cmd) => return run_migrate(&config, cmd).await,
-        cli::Subcommand::Categorize(cmd) => return run_categorize(&config, cmd).await,
+        cli::Subcommand::Categorize(cmd) => return run_categorize(&config, cmd, timeout).await,
         cli::Subcommand::Search(cmd) => return run_search(&config, cmd).await,
         cli::Subcommand::Doctor(_) => return run_doctor(&config).await,
-        cli::Subcommand::Transcript(cmd) => return run_transcript(&config, cmd).await,
+        cli::Subcommand::Transcript(cmd) => return run_transcript(&config, cmd, timeout).await,
         cli::Subcommand::Status(cmd) => return run_status(&config, cmd).await,
         other => Event::from(other),
     };
@@ -326,7 +367,7 @@ async fn main() -> anyhow::Result<()> {
             app.run(event).await?;
         }
         YoutubeBackendType::Ytdlp => {
-            let backend = YtdlpBackend::new(config.yt_dlp().to_path_buf());
+            let backend = YtdlpBackend::with_timeout(config.yt_dlp().to_path_buf(), timeout);
             let app = App::new(&config, backend).await?;
             app.dispatch(event).await?;
             // Gracefully flush background DB writes before main process exits
