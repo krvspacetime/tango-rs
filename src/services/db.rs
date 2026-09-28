@@ -337,24 +337,32 @@ impl DbService {
         })
     }
 
-    /// The high-water mark an incremental harvest stops at.
+    /// The high-water mark an incremental harvest stops at, and whether it
+    /// applies to *this* filter.
     ///
-    /// Returns `(latest_published_at, is_complete)` and the caller should only
-    /// act on the boundary when **both** are set. `is_complete` is the part
-    /// that is easy to get wrong: `latest_published_at` alone does not mean
-    /// "everything below this is stored". A previous run that hit `--limit`
-    /// records the newest video it saw and stops, so the watermark sits at the
-    /// top of a *partial* harvest. Stopping there would skip straight past the
-    /// gap and quietly report a truncated channel as complete.
+    /// Returns `(latest_published_at, applies_to_current_filter)`. The caller
+    /// should only act on the boundary when the timestamp is present.
+    ///
+    /// Two things have to line up, and both are silent failures if they do not:
+    ///
+    ///   - `is_complete`. `latest_published_at` alone does not mean "everything
+    ///     below this is stored". A previous run that hit `--limit` records the
+    ///     newest video it saw and stops, so the watermark sits at the top of a
+    ///     *partial* harvest.
+    ///   - the filter identity. A run that kept only Game of Thrones did not
+    ///     store the rest, so an unfiltered - or differently filtered - run
+    ///     must not stop at the same point. That is what 0016 exists for.
     pub async fn channel_harvest_watermark(
         &self,
         channel_id: &str,
+        filter_identity: &str,
     ) -> anyhow::Result<(Option<chrono::DateTime<chrono::FixedOffset>>, bool)> {
         let row = self
             .db_conn
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "SELECT c.latest_published_at, c.last_full_sync_at \
+                "SELECT c.latest_published_at, c.last_full_sync_at, \
+                 coalesce(c.last_full_sync_filter, 'all') AS filter \
                  FROM public.channels c WHERE c.id = $1",
                 [channel_id.into()],
             ))
@@ -367,7 +375,12 @@ impl DbService {
             row.try_get("", "latest_published_at")?;
         let last_full: Option<chrono::DateTime<chrono::FixedOffset>> =
             row.try_get("", "last_full_sync_at")?;
-        Ok((latest, latest.is_some() && last_full.is_some()))
+        let stored_filter: String = row.try_get("", "filter")?;
+
+        Ok((
+            latest,
+            latest.is_some() && last_full.is_some() && stored_filter == filter_identity,
+        ))
     }
 
     /// Records that a channel has been completely harvested.
@@ -381,6 +394,7 @@ impl DbService {
         channel_id: &str,
         latest_published_at: Option<chrono::DateTime<chrono::FixedOffset>>,
         complete: bool,
+        filter_identity: &str,
     ) -> anyhow::Result<()> {
         let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
 
@@ -398,10 +412,19 @@ impl DbService {
             );
         }
         if complete {
-            update = update.col_expr(
-                channel::Column::LastFullSyncAt,
-                sea_orm::sea_query::Expr::value(now),
-            );
+            update = update
+                .col_expr(
+                    channel::Column::LastFullSyncAt,
+                    sea_orm::sea_query::Expr::value(now),
+                )
+                // Stored with the waterline so the next run can tell whether
+                // the boundary below it was written by a run that kept the same
+                // videos. Without this, a filtered run stops at an unfiltered
+                // harvest's waterline and walks past everything it excluded.
+                .col_expr(
+                    channel::Column::LastFullSyncFilter,
+                    sea_orm::sea_query::Expr::value(filter_identity),
+                );
         }
 
         update.exec(&self.db_conn).await?;

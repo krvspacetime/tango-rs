@@ -6,6 +6,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::AppConfig;
 use crate::constants::DEFAULT_OUTPUT_DIR;
+use crate::filter::VideoFilter;
 use crate::models::events::{DbAction, Event};
 use crate::models::youtube::VideoRecord;
 use crate::services::db::DbService;
@@ -17,12 +18,15 @@ use std::collections::HashSet;
 /// yields playlists rather than videos.
 const ALL_TABS: [&str; 4] = ["videos", "shorts", "live", "playlists"];
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct HarvestChannelArgs<'a> {
     url: &'a str,
     limit: u64,
     tab: &'a [String],
     all_tabs: bool,
+    /// Applied to the flat listing, before extraction, so an excluded video
+    /// costs nothing beyond the entry that was already listed.
+    filter: VideoFilter,
     skip_existing: bool,
     skip_channel_refresh: bool,
     collect_playlists: bool,
@@ -186,7 +190,7 @@ impl<B: YoutubeBackend> App<B> {
                         complete,
                     } => {
                         db_worker_service
-                            .mark_channel_synced(&channel_id, latest_published_at, complete)
+                            .mark_channel_synced(&channel_id, latest_published_at, complete, "all")
                             .await
                     }
                 };
@@ -224,9 +228,11 @@ impl<B: YoutubeBackend> App<B> {
                 limit,
                 tab,
                 all_tabs,
+                include,
+                exclude,
                 skip_existing,
-                full,
                 skip_channel_refresh,
+                full,
                 collect_playlists,
                 playlist_limit,
                 collect_videos,
@@ -238,6 +244,7 @@ impl<B: YoutubeBackend> App<B> {
                     limit,
                     tab: &tab,
                     all_tabs,
+                    filter: VideoFilter::new(&include, &exclude),
                     // Incremental is the default, so a refresh re-fetches only
                     // what is new. `--full` and `--skip-existing` are the two
                     // ways to change that, and the first is the newer,
@@ -424,14 +431,21 @@ impl<B: YoutubeBackend> App<B> {
 
         for tab in &tabs {
             if tab == "playlists" {
-                self.harvest_channel_playlists(args).await?;
+                self.harvest_channel_playlists(&args).await?;
             } else {
                 let tab_output = args
                     .output
                     .map(|o| tab_scoped_output(o, tab, multi))
                     .transpose()?;
                 let result = self
-                    .harvest_channel_tab(args.url, args.limit, tab, tab_output.as_deref(), &skip)
+                    .harvest_channel_tab(
+                        args.url,
+                        args.limit,
+                        tab,
+                        tab_output.as_deref(),
+                        &skip,
+                        &args.filter,
+                    )
                     .await?;
                 if !result.complete {
                     complete = false;
@@ -507,6 +521,7 @@ impl<B: YoutubeBackend> App<B> {
         tab: &str,
         output: Option<&str>,
         skip: &HashSet<String>,
+        filter: &VideoFilter,
     ) -> anyhow::Result<TabResult> {
         let mut records = Vec::new();
         // Tracked separately from `records`, which only grows when a snapshot
@@ -514,6 +529,7 @@ impl<B: YoutubeBackend> App<B> {
         let mut harvested = 0usize;
         let mut failed = 0usize;
         let mut skipped = 0usize;
+        let mut filtered = 0usize;
         let mut channel_id: Option<String> = None;
         let mut latest_published: Option<chrono::DateTime<chrono::FixedOffset>> = None;
         let mut uploads_linked = 0usize;
@@ -547,6 +563,12 @@ impl<B: YoutubeBackend> App<B> {
         let complete = total < limit as usize;
 
         for entry in entries.iter() {
+            // Before the extraction, which is the point: 10-17s per video.
+            if !filter.is_empty() && !filter.matches(&entry.title) {
+                filtered += 1;
+                continue;
+            }
+
             if skip.contains(&entry.id) {
                 skipped += 1;
                 continue;
@@ -642,7 +664,8 @@ impl<B: YoutubeBackend> App<B> {
         }
 
         eprintln!(
-            "[summary] tab {tab}: {harvested} harvested, {failed} failed, {skipped} skipped, {uploads_linked} linked to uploads playlist{}",
+            "[summary] tab {tab}: {harvested} harvested, {failed} failed, {skipped} skipped, \
+             {filtered} filtered out, {uploads_linked} linked to uploads playlist{}",
             if complete {
                 ""
             } else {
@@ -662,7 +685,7 @@ impl<B: YoutubeBackend> App<B> {
     }
 
     /// Discovers the channel's playlists and optionally their member videos.
-    async fn harvest_channel_playlists(&self, args: HarvestChannelArgs<'_>) -> anyhow::Result<()> {
+    async fn harvest_channel_playlists(&self, args: &HarvestChannelArgs<'_>) -> anyhow::Result<()> {
         let playlists = match self
             .backend
             .extract_channel_playlists(args.url, args.playlist_limit)

@@ -17,6 +17,10 @@ pub enum Event {
         /// Requested tabs, empty when the default should apply.
         tab: Vec<String>,
         all_tabs: bool,
+        /// Title phrases a video must contain. Empty means no opinion.
+        include: Vec<String>,
+        /// Title phrases that disqualify a video.
+        exclude: Vec<String>,
         /// Skip videos already stored, to resume an interrupted run.
         skip_existing: bool,
         /// Ignore what is already stored and re-fetch everything. Harvests are

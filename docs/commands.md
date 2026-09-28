@@ -649,6 +649,45 @@ No threshold separates a genuine typo from nonsense. For a well-formed query,
 cargo run -- search "spider web" --no-fuzzy
 ```
 
+### Filtering at harvest time
+
+```powershell
+cargo run -- channel "@example" --include "game of thrones" --exclude "trailer"
+```
+
+Title phrases, case-insensitive, repeatable. Filtering happens as early as the
+backend allows, which is where the saving is: a v3 run filters a page before the
+enrichment call that costs quota, and a yt-dlp run filters the flat listing
+before the 10-17s extraction. Filtering afterwards would save nothing.
+
+**`--limit` and a filter interact differently on the two backends.** A v3 run
+filters a page and keeps paging until it has `--limit` matches, so the limit
+counts *kept* videos. A yt-dlp run caps the tab listing at `--limit` and filters
+what came back, so the limit counts *listed* videos. Pair a filter with a larger
+`--limit` on the yt-dlp path:
+
+```powershell
+cargo run -- channel "https://www.youtube.com/@example" \
+  --tab videos --limit 200 --include "game of thrones"
+```
+
+A run that filters everything out says so — `2 filtered out` in the summary — so
+the difference is visible rather than silent.
+
+### Filtering and the incremental boundary
+
+A run that kept a subset has not stored what it excluded, so a *different*
+filter must not stop at its waterline. `channels.last_full_sync_filter` records
+which filter wrote it, and the boundary arms only on a match:
+
+```text
+[v3] incremental: the stored waterline was written by a run with this same filter, so it applies
+```
+
+Any other combination re-walks, which is the only safe answer. A harvest stopped
+by `--limit` also leaves the boundary disarmed, for the same reason: its
+waterline sits above a gap.
+
 ## status
 
 What is in the database, and what is still missing. Read-only, two aggregate
@@ -770,6 +809,9 @@ cargo run -- transcript "@veritasium" --limit 5 --dry-run
 | `--source` | `manual_then_auto` | `manual_only`, `auto_only`, `manual_then_auto`, `auto_then_manual` |
 | `--match-mode` | `regional` | `exact` will not match an `en` request with an `en-GB` track |
 | `--skip-existing` | off | Resume: skip videos already stored |
+| `--full` | off | Re-fetch everything; harvests are incremental by default |
+| `--include <phrase>` | — | Repeatable. Keep only videos whose **title** contains this, case-insensitive |
+| `--exclude <phrase>` | — | Repeatable. Drop videos whose title contains this. Applied after `--include` |
 | `--full` | off | Harvests are **incremental by default**. See below. |
 | `--dry-run` | off | Report what would be fetched, from stored availability only. Contacts neither YouTube nor the database for writes. |
 

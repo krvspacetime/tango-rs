@@ -7,6 +7,7 @@ mod constants;
 mod doctor;
 mod duration;
 mod entities;
+mod filter;
 mod migration;
 mod models;
 mod search;

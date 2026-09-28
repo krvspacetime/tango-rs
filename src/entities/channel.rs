@@ -21,6 +21,11 @@ pub struct Model {
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     pub last_full_sync_at: Option<DateTimeWithTimeZone>,
+    /// Identity of the title filter used by the run that set
+    /// `last_full_sync_at`; `all` for an unfiltered one. The incremental
+    /// boundary arms only when this matches the filter in use now: a harvest
+    /// that kept a subset has not stored what it excluded.
+    pub last_full_sync_filter: Option<String>,
     pub latest_published_at: Option<DateTimeWithTimeZone>,
     /// playlistItems page token an interrupted v3 harvest should resume from.
     /// NULL means there is nothing outstanding.

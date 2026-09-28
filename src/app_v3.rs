@@ -12,6 +12,7 @@ use std::time::Instant;
 use tokio::sync::mpsc::{Sender, channel};
 use tokio::task::JoinHandle;
 
+use crate::filter::VideoFilter;
 use crate::models::events::Event;
 use crate::models::youtube_v3::{
     ChannelDetails, PlaylistMemberRow, PlaylistResource, PlaylistRow, VideoResource, VideoRow,
@@ -40,6 +41,7 @@ pub enum V3DbAction {
         channel_id: String,
         latest_published_at: Option<chrono::DateTime<chrono::FixedOffset>>,
         complete: bool,
+        filter_identity: String,
     },
 }
 
@@ -92,9 +94,15 @@ impl<C: YoutubeV3> V3App<C> {
                         channel_id,
                         latest_published_at,
                         complete,
+                        filter_identity,
                     } => {
                         worker
-                            .mark_channel_synced(&channel_id, latest_published_at, complete)
+                            .mark_channel_synced(
+                                &channel_id,
+                                latest_published_at,
+                                complete,
+                                &filter_identity,
+                            )
                             .await
                     }
                 };
@@ -161,6 +169,8 @@ impl<C: YoutubeV3> V3App<C> {
                 collect_playlists,
                 playlist_limit,
                 collect_videos,
+                include,
+                exclude,
                 skip_existing,
                 skip_channel_refresh,
                 full,
@@ -171,6 +181,10 @@ impl<C: YoutubeV3> V3App<C> {
                 // below the channel's waterline means everything after it is
                 // already stored. `--full` walks the lot.
                 let incremental = !full;
+                let filter = VideoFilter::new(&include, &exclude);
+                if !filter.is_empty() {
+                    eprintln!("[filter] {filter}");
+                }
                 // The Data API has no notion of a channel tab, and several
                 // yt-dlp flags have no v3 equivalent. Saying nothing would let
                 // a run look complete while quietly doing a fraction of what
@@ -204,7 +218,14 @@ impl<C: YoutubeV3> V3App<C> {
                 }
 
                 let report = self
-                    .harvest_channel(&url, limit, collect_playlists, playlist_limit, incremental)
+                    .harvest_channel(
+                        &url,
+                        limit,
+                        collect_playlists,
+                        playlist_limit,
+                        incremental,
+                        &filter,
+                    )
                     .await?;
                 Ok(report)
             }
@@ -224,6 +245,7 @@ impl<C: YoutubeV3> V3App<C> {
         collect_playlists: bool,
         playlist_limit: u64,
         incremental: bool,
+        filter: &VideoFilter,
     ) -> anyhow::Result<ChannelRunReport> {
         let selector = parse_channel_selector(input).ok_or_else(|| {
             anyhow::anyhow!(
@@ -305,12 +327,29 @@ impl<C: YoutubeV3> V3App<C> {
         // truncated run records a watermark at the top of the gap it left, and
         // trusting that would walk straight over the missing videos.
         let (watermark, boundary_armed) = if incremental {
-            self.db.channel_harvest_watermark(&channel.id).await?
+            self.db
+                .channel_harvest_watermark(&channel.id, &filter.identity())
+                .await?
         } else {
             (None, false)
         };
         if !incremental {
             eprintln!("[v3] --full: walking the whole uploads playlist");
+        } else if !filter.is_empty() {
+            // Said plainly, because the two guards are not the same and
+            // confusing them is how a filtered run skips a gap.
+            if boundary_armed {
+                eprintln!(
+                    "[v3] incremental: the stored waterline was written by a run with this same \
+                     filter, so it applies"
+                );
+            } else {
+                eprintln!(
+                    "[v3] no waterline for this filter; walking the whole playlist. A previous \
+                     run used a different filter or stopped early, so its boundary does not apply \
+                     here."
+                );
+            }
         } else if let Some(mark) = watermark {
             eprintln!(
                 "[v3] incremental: will stop at a page published on or before {}",
@@ -324,6 +363,7 @@ impl<C: YoutubeV3> V3App<C> {
         // --- page the uploads playlist, committing each page ---
         let mut pages = 0usize;
         let mut videos_written = 0u64;
+        let mut filtered_out = 0u64;
         let mut latest_published: Option<chrono::DateTime<chrono::FixedOffset>> = None;
         let mut complete = false;
         let mut truncated = false;
@@ -386,6 +426,17 @@ impl<C: YoutubeV3> V3App<C> {
                 let Some(video_id) = item.video_id() else {
                     continue;
                 };
+
+                // Filtered before anything is written or enriched, which is
+                // where the saving is: an excluded video otherwise costs an
+                // enrichment call and a queue round trip, for nothing.
+                if !filter.is_empty() {
+                    let title = item.snippet.title.as_deref().unwrap_or("");
+                    if !filter.matches(title) {
+                        filtered_out += 1;
+                        continue;
+                    }
+                }
 
                 if videos_written + rows.len() as u64 >= limit {
                     truncated = true;
@@ -476,7 +527,7 @@ impl<C: YoutubeV3> V3App<C> {
             }
 
             eprintln!(
-                "[v3] page {pages}: {} items, {} enriched{}",
+                "[v3] page {pages}: {} items, {} enriched, {filtered_out} filtered{}",
                 page.items.len(),
                 rows.len(),
                 if truncated { " (limit reached)" } else { "" }
@@ -559,6 +610,7 @@ impl<C: YoutubeV3> V3App<C> {
                 channel_id: channel.id.clone(),
                 latest_published_at: latest_published,
                 complete,
+                filter_identity: filter.identity(),
             })
             .await;
 

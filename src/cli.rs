@@ -251,6 +251,17 @@ pub struct ChannelCommand {
     /// limit on how many videos to collect per playlist (default: 5).
     pub video_limit: u64,
 
+    #[argh(option)]
+    /// keep only videos whose title contains this phrase, case-insensitive.
+    /// repeatable, and matched as "any of these". combined with --exclude.
+    pub include: Vec<String>,
+
+    #[argh(option)]
+    /// drop videos whose title contains this phrase, case-insensitive.
+    /// repeatable. applies after --include, so --include "game of thrones"
+    /// --exclude "trailer" keeps the episodes and drops the trailers.
+    pub exclude: Vec<String>,
+
     #[argh(switch)]
     /// skip videos already present in the database. use this to resume an
     /// interrupted harvest; omit it for incremental refreshes, which need to
@@ -304,6 +315,8 @@ impl From<Subcommand> for Event {
                 limit: cmd.limit,
                 tab: cmd.tab,
                 all_tabs: cmd.all_tabs,
+                include: cmd.include,
+                exclude: cmd.exclude,
                 skip_existing: cmd.skip_existing,
                 skip_channel_refresh: cmd.skip_channel_refresh,
                 full: cmd.full,
