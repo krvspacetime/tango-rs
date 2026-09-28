@@ -15,7 +15,7 @@ pub struct AppConfig {
 impl AppConfig {
     /// `profile` selects a database by name; see [`resolve_db_url`].
     pub fn load(profile: Option<&str>) -> Result<Self> {
-        let _ = dotenvy::dotenv();
+        load_env();
 
         let (db_url, profile) = resolve_db_url(profile)?;
 
@@ -61,6 +61,29 @@ impl AppConfig {
     pub fn youtube_api_key_present(&self) -> bool {
         self.youtube_api_key.is_some()
     }
+}
+
+/// Loads the first `.env` found walking up from the working directory.
+///
+/// `dotenvy::dotenv()` reads only the current directory. That is enough when
+/// the binary runs from the project root, which is the documented way to run
+/// it, but not from a subdirectory - and `tango-api/` lives in one and shares
+/// this file. So both walk up, and one `.env` configures both.
+fn load_env() {
+    let mut dir = std::env::current_dir().ok();
+    while let Some(candidate) = dir {
+        let path = candidate.join(".env");
+        if path.is_file() {
+            let _ = dotenvy::from_path(&path);
+            return;
+        }
+        dir = candidate.parent().map(|p| p.to_path_buf());
+    }
+
+    // Nothing found. Not an error on its own: every setting can also come from
+    // the real environment, and the error that follows is about a missing
+    // DB_URL, which is more useful than "no .env here".
+    let _ = dotenvy::dotenv();
 }
 
 /// Resolves the connection string, and which profile it came from.
