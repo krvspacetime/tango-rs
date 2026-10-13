@@ -529,13 +529,16 @@ requires writing the `psql` query by hand. See
 This is the remaining blocker for an end-to-end "harvest a channel with FTS":
 harvesting and searching are both necessary, and only harvesting is built.
 
-### There is no "harvest everything" mode
+### A full harvest is slow, not blocked
 
-`--limit` is passed to yt-dlp as `--playlist-end={limit}` and also truncates the
-result set, so the run is always bounded. Collecting a channel's full history
-means picking a large `--limit` by hand and waiting, one yt-dlp subprocess at a
-time, sequentially — roughly 10-15 seconds per video. A thousand-video channel
-is a multi-hour run.
+`cargo run -- channel "@example"` with no `--limit` harvests the tab to the end:
+`--playlist-end` is simply not passed, and yt-dlp enumerates everything. What
+that costs is time — one yt-dlp subprocess per video, sequentially, at roughly
+10-15 seconds each — so a thousand-video channel is a multi-hour run.
+
+Ctrl+C stops such a run cleanly: the current subprocess is abandoned, the queued
+writes are drained, and `last_full_sync_at` is left `NULL`. Re-running the same
+command picks up what is already stored.
 
 ## Routine operations
 

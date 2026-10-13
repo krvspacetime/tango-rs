@@ -2,10 +2,12 @@ use crate::models::youtube::{ChannelAbout, ChannelEntry, PlaylistDetail, VideoDe
 
 pub trait YoutubeBackend {
     async fn extract_video(&self, url: &str) -> anyhow::Result<VideoDetail>;
+    /// Lists one channel tab. `None` lists it to the end rather than capping
+    /// the listing, which is the default a run without `--limit` gets.
     async fn extract_channel(
         &self,
         url: &str,
-        limit: u64,
+        limit: Option<u64>,
         tab: &str,
     ) -> anyhow::Result<Vec<ChannelEntry>>;
 
@@ -16,7 +18,7 @@ pub trait YoutubeBackend {
     async fn extract_channel_playlists(
         &self,
         url: &str,
-        limit: u64,
+        limit: Option<u64>,
     ) -> anyhow::Result<Vec<PlaylistDetail>>;
 
     /// Fetches channel-level metadata from the channel's `/about` tab.

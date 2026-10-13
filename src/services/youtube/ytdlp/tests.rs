@@ -39,7 +39,7 @@ fn playlist_and_channel_urls_must_allow_youtube_tab() {
     // makes the extractor decline and every call fail.
     for args in [
         playlist_args("https://www.youtube.com/playlist?list=PL_x"),
-        channel_args("https://www.youtube.com/@x/videos", 5),
+        channel_args("https://www.youtube.com/@x/videos", Some(5)),
         channel_about_args("https://www.youtube.com/@x/about"),
     ] {
         assert_eq!(
@@ -57,7 +57,7 @@ fn the_target_url_is_the_final_argument() {
     assert_eq!(video_args(url).last().unwrap(), url);
 
     let channel = "https://www.youtube.com/@x/videos";
-    assert_eq!(channel_args(channel, 5).last().unwrap(), channel);
+    assert_eq!(channel_args(channel, Some(5)).last().unwrap(), channel);
 
     let playlist = "https://www.youtube.com/playlist?list=PL_x";
     assert_eq!(playlist_args(playlist).last().unwrap(), playlist);
@@ -67,8 +67,19 @@ fn the_target_url_is_the_final_argument() {
 fn the_limit_is_passed_as_playlist_end() {
     // Not just truncating client-side: yt-dlp has to stop fetching too,
     // otherwise a limit of 5 still enumerates the whole tab.
-    let args = channel_args("https://www.youtube.com/@x/videos", 7);
+    let args = channel_args("https://www.youtube.com/@x/videos", Some(7));
     assert!(args.contains(&"--playlist-end=7".to_string()));
+}
+
+#[test]
+fn an_unlimited_listing_sends_no_playlist_end_at_all() {
+    // A run without `--limit` harvests the tab to the end, and the way to say
+    // that to yt-dlp is the absence of `--playlist-end`. Sending a huge number
+    // instead would cap the tab at a number nobody chose, and would make the
+    // "listing came back short of the limit" completeness test meaningless.
+    let args = channel_args("https://www.youtube.com/@x/videos", None);
+    assert!(!args.iter().any(|a| a.starts_with("--playlist-end")));
+    assert_eq!(args.last().unwrap(), "https://www.youtube.com/@x/videos");
 }
 
 #[test]
@@ -83,7 +94,7 @@ fn flat_playlist_listings_never_download() {
     // argument set. Pinning its absence would trade a real safeguard for a
     // tidier-looking test.
     for args in [
-        channel_args("https://www.youtube.com/@x/videos", 5),
+        channel_args("https://www.youtube.com/@x/videos", Some(5)),
         playlist_args("https://www.youtube.com/playlist?list=PL_x"),
     ] {
         assert!(args.contains(&"--flat-playlist".to_string()));
@@ -107,7 +118,7 @@ fn single_object_fetches_skip_the_flat_flag() {
 fn every_invocation_ignores_user_config_and_bounds_its_own_socket() {
     for args in [
         video_args("https://www.youtube.com/watch?v=abc"),
-        channel_args("https://www.youtube.com/@x/videos", 5),
+        channel_args("https://www.youtube.com/@x/videos", Some(5)),
         playlist_args("https://www.youtube.com/playlist?list=PL_x"),
         channel_about_args("https://www.youtube.com/@x/about"),
     ] {

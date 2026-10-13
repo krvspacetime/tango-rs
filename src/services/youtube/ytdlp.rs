@@ -98,18 +98,31 @@ impl YtdlpBackend {
                 )
             })?;
 
-        let output = match tokio::time::timeout(self.timeout, child.wait_with_output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(e)) => {
+        let output = tokio::select! {
+            biased;
+            // Cancellation wins over the result, including a finished one: the
+            // video is then discarded rather than written, and the run stops
+            // at the next check. Dropping `child` kills the process.
+            _ = crate::cancel::cancelled() => {
                 return Err(anyhow::anyhow!(
-                    "yt-dlp failed while running for {target}: {e}"
+                    "cancelled while running yt-dlp for {target}"
                 ));
             }
-            Err(_) => {
-                return Err(anyhow::anyhow!(
-                    "yt-dlp timed out after {:?} extracting {target}",
-                    self.timeout
-                ));
+            res = tokio::time::timeout(self.timeout, child.wait_with_output()) => {
+                match res {
+                    Ok(Ok(output)) => output,
+                    Ok(Err(e)) => {
+                        return Err(anyhow::anyhow!(
+                            "yt-dlp failed while running for {target}: {e}"
+                        ));
+                    }
+                    Err(_) => {
+                        return Err(anyhow::anyhow!(
+                            "yt-dlp timed out after {:?} extracting {target}",
+                            self.timeout
+                        ));
+                    }
+                }
             }
         };
 
@@ -180,6 +193,17 @@ impl YtdlpBackend {
     }
 }
 
+/// How a run's limit reads in a log line.
+///
+/// An unbounded listing is the default now, so a run that capped itself and a
+/// run that did not must not look the same in the output.
+fn describe_limit(limit: Option<u64>) -> String {
+    match limit {
+        Some(limit) => format!("limit={limit}"),
+        None => "no limit".to_string(),
+    }
+}
+
 /// Argument vectors for each call site.
 ///
 /// Extracted as free functions purely so tests can assert them. An earlier
@@ -208,8 +232,8 @@ fn video_args(url: &str) -> Vec<String> {
     ]
 }
 
-fn channel_args(target_url: &str, limit: u64) -> Vec<String> {
-    vec![
+fn channel_args(target_url: &str, limit: Option<u64>) -> Vec<String> {
+    let mut args = vec![
         "--ies".into(),
         "youtube:tab,youtube".into(),
         "--flat-playlist".into(),
@@ -221,9 +245,16 @@ fn channel_args(target_url: &str, limit: u64) -> Vec<String> {
         "30".into(),
         "--extractor-args".into(),
         EXTRACTOR_ARGS.into(),
-        format!("--playlist-end={limit}"),
-        target_url.to_string(),
-    ]
+    ];
+    // Omitted entirely rather than sent as a huge number: without
+    // `--playlist-end` yt-dlp enumerates the tab to the end, which is both
+    // cheaper and, for a channel with more entries than any cap worth naming,
+    // the only correct answer.
+    if let Some(limit) = limit {
+        args.push(format!("--playlist-end={limit}"));
+    }
+    args.push(target_url.to_string());
+    args
 }
 
 fn playlist_args(url: &str) -> Vec<String> {
@@ -303,7 +334,9 @@ impl YoutubeBackend for YtdlpBackend {
                 }
                 Err(e) => {
                     let message = format!("{e:#}");
-                    if is_permanent(&message) {
+                    // A cancelled run must not spend two minutes of retry
+                    // backoff finding that out three more times.
+                    if is_permanent(&message) || crate::cancel::is_cancelled() {
                         return Err(e);
                     }
                     eprintln!(
@@ -323,12 +356,15 @@ impl YoutubeBackend for YtdlpBackend {
     async fn extract_channel(
         &self,
         url: &str,
-        limit: u64,
+        limit: Option<u64>,
         tab: &str,
     ) -> anyhow::Result<Vec<ChannelEntry>> {
         let start_time = Instant::now();
         let target_url = normalize_channel_url(url, tab);
-        eprintln!("[phase1] listing channel: {target_url} (limit={limit})");
+        eprintln!(
+            "[phase1] listing channel: {target_url} ({})",
+            describe_limit(limit)
+        );
 
         let args = channel_args(&target_url, limit);
 
@@ -404,11 +440,14 @@ impl YoutubeBackend for YtdlpBackend {
     async fn extract_channel_playlists(
         &self,
         url: &str,
-        limit: u64,
+        limit: Option<u64>,
     ) -> anyhow::Result<Vec<PlaylistDetail>> {
         let start_time = Instant::now();
         let target_url = normalize_channel_url(url, "playlists");
-        eprintln!("[ytdlp] listing channel playlists: {target_url} (limit={limit})");
+        eprintln!(
+            "[ytdlp] listing channel playlists: {target_url} ({})",
+            describe_limit(limit)
+        );
 
         let args = channel_args(&target_url, limit);
 

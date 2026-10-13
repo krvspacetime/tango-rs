@@ -191,7 +191,7 @@ tango-rs playlist <url> [--collect-videos] [--video-limit <n>] [--output <path>]
 | --- | --- | --- | --- |
 | `<url>` | positional | — | A `playlist?list=` URL. |
 | `--collect-videos` | switch | off | Without it, only the playlist row is written. |
-| `--video-limit` | integer | `5` | Truncates member videos. |
+| `--video-limit` | integer | none | Caps member videos. Omitted, every member is harvested. |
 | `--output` | path | none | Opt-in. Contains member video records, not the playlist. |
 
 ```powershell
@@ -235,18 +235,21 @@ tango-rs channel <url> [--limit <n>] [--tab <tab>]... [--all-tabs]
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `<url>` | positional | — | Handle, `/channel/UC…`, `/c/…`, or `/user/…`. |
-| `--limit` | integer | `5` | Passed to yt-dlp as `--playlist-end` and used to truncate. **Applies per tab.** |
+| `--limit` | integer | none | Caps the run. Omitted, the tab is harvested to the end. Passed to yt-dlp as `--playlist-end` and used to truncate. **Applies per tab.** |
 | `--tab` | string, repeatable | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeat for several. |
 | `--all-tabs` | switch | off | `videos`, `shorts`, `live`, `playlists` in one run. |
 | `--collect-playlists` | switch | off | Equivalent to adding `playlists` to the tab list. |
-| `--playlist-limit` | integer | `5` | Caps playlists discovered. |
+| `--playlist-limit` | integer | none | Caps playlists discovered. Omitted, all of them are. |
 | `--collect-videos` | switch | off | Collects videos from each discovered playlist. |
-| `--video-limit` | integer | `5` | Caps videos per playlist. |
+| `--video-limit` | integer | none | Caps videos per playlist. Omitted, every member is harvested. |
 | `--skip-existing` | switch | off | Skip videos already in the database. For resuming an interrupted harvest. |
 | `--skip-channel-refresh` | switch | off | Skip the `/about` fetch that fills in channel metadata. |
 | `--output` | path | none | Opt-in. Per-tab files when several tabs are harvested. |
 
 ```powershell
+# The whole uploads tab - no --limit means no cap.
+cargo run -- channel "https://www.youtube.com/@example"
+
 # One tab, ten videos.
 cargo run -- channel "https://www.youtube.com/@example" --limit 10
 
@@ -266,13 +269,13 @@ cargo run -- --backend v3 channel "@example" --limit 500
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `--limit` | `5` | Hard cap. **Per tab.** Used as a page size by `ytdlp`; as a stopping count by `v3`, which always requests 50. |
+| `--limit` | none | Hard cap when given. **Per tab.** Used as `--playlist-end` by `ytdlp`; as a stopping count by `v3`, which always requests 50. |
 | `--tab` | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeatable. `ytdlp` only. |
 | `--all-tabs` | off | All four tabs in one run. `ytdlp` only. |
 | `--collect-playlists` | off | Equivalent to adding `playlists` to the tab list |
-| `--playlist-limit` | `5` | |
+| `--playlist-limit` | none | |
 | `--collect-videos` | off | Videos per discovered playlist |
-| `--video-limit` | `5` | |
+| `--video-limit` | none | |
 | `--skip-existing` | off | Resume mode: skip videos already stored |
 | `--skip-channel-refresh` | off | Skip the `/about` metadata fetch |
 | `--output` | none | Opt-in. Per-tab files when several tabs are harvested. |
@@ -389,13 +392,34 @@ cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 500
 
 `last_full_sync_at` is the answer to "do I have everything from this channel?".
 A tab counts as complete when its listing came back shorter than `--limit`,
-meaning yt-dlp ran out of entries rather than being cut off. A tab that hit the
-limit leaves the timestamp `NULL`, so a truncated harvest is never mistaken for a
-complete one.
+meaning yt-dlp ran out of entries rather than being cut off. With no `--limit`
+there is nothing to come back short of, so an uncapped run is complete by
+construction. A tab that hit the limit — or that Ctrl+C stopped — leaves the
+timestamp `NULL`, so a truncated harvest is never mistaken for a complete one.
 
 ```text
 [summary] channel sync: complete - last_full_sync_at updated
 [summary] channel sync: incomplete - a tab hit the limit, last_full_sync_at not updated
+[summary] channel sync: interrupted by Ctrl+C - last_full_sync_at not updated, re-run to continue
+```
+
+### Stopping a run with Ctrl+C
+
+The first Ctrl+C asks the run to stop. No new yt-dlp call starts, the one in
+flight is killed rather than waited out, the queued writes are drained, and the
+run reports what it did not finish and exits `130`. The rows harvested before
+the keypress are committed, and `last_full_sync_at` is left `NULL`, so re-running
+the same command continues from what is stored. A v3 run also keeps its resume
+token, so it continues from the first page that was never written.
+
+The second Ctrl+C gives up on that and exits immediately, discarding whatever
+was still queued.
+
+```text
+[cancel] stopping after the current step - press Ctrl+C again to quit now
+[cancel] stopped the videos tab after 37 of 240 entries
+[summary] tab videos: 37 harvested, 0 failed, ... (stopped by Ctrl+C - tab not complete)
+[summary] channel sync: interrupted by Ctrl+C - last_full_sync_at not updated, re-run to continue
 ```
 
 A tab the channel does not have — most channels have no Shorts tab and are not
@@ -671,7 +695,8 @@ before the 10-17s extraction. Filtering afterwards would save nothing.
 filters a page and keeps paging until it has `--limit` matches, so the limit
 counts *kept* videos. A yt-dlp run caps the tab listing at `--limit` and filters
 what came back, so the limit counts *listed* videos. Pair a filter with a larger
-`--limit` on the yt-dlp path:
+`--limit` on the yt-dlp path — or leave the limit off and filter the whole tab,
+which is what a first harvest usually wants:
 
 ```powershell
 cargo run -- channel "https://www.youtube.com/@example" \
@@ -811,7 +836,7 @@ cargo run -- transcript "@veritasium" --limit 5 --dry-run
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `--limit` | `5` | Videos to attempt, newest first |
+| `--limit` | `5` | Videos to attempt, newest first. The one harvest-adjacent limit that still has a default: without a filter this command already spans the whole database, and a transcript fetch costs a yt-dlp call per video, so it keeps an explicit ceiling rather than inheriting the uncapped harvest default. |
 | `--lang` | `en` | Repeatable, in preference order. `en:en-orig,en-US` gives an explicit variant order. |
 | `--source` | `manual_then_auto` | `manual_only`, `auto_only`, `manual_then_auto`, `auto_then_manual` |
 | `--match-mode` | `regional` | `exact` will not match an `en` request with an `en-GB` track |

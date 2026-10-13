@@ -1,5 +1,6 @@
 mod app;
 mod app_v3;
+mod cancel;
 mod categorize;
 mod cli;
 mod config;
@@ -326,6 +327,11 @@ async fn main() -> anyhow::Result<()> {
     let args: cli::Args = argh::from_env();
     let backend = args.backend;
 
+    // Ctrl+C asks a harvest to stop; it does not kill it. Installed before any
+    // work so a long listing is interruptible too, and the listener lives for
+    // the life of the process.
+    crate::cancel::install();
+
     // 2. Load configuration
     let config = AppConfig::load(args.profile.as_deref())?;
     // `None` means "use the default", so the 120s lives in exactly one place.
@@ -372,6 +378,16 @@ async fn main() -> anyhow::Result<()> {
             app.dispatch(event).await?;
             // Gracefully flush background DB writes before main process exits
             app.shutdown().await;
+            // The queue is drained, so the videos harvested before the Ctrl+C
+            // are committed. What did not run did not run, and a scripted
+            // harvest must be able to see that.
+            if crate::cancel::is_cancelled() {
+                eprintln!(
+                    "[summary] stopped by Ctrl+C. Harvested rows are committed; re-run the same \
+                     command to continue."
+                );
+                std::process::exit(crate::cancel::EXIT_CODE_INTERRUPTED);
+            }
         }
     }
 

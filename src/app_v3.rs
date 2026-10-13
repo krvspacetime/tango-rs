@@ -54,6 +54,9 @@ pub struct ChannelRunReport {
     pub resumed_from_page: bool,
     /// Stopped with pages left, e.g. by `--limit` or the page safety limit.
     pub truncated: bool,
+    /// Stopped by Ctrl+C. The run finished cleanly - the queue is drained -
+    /// but it did not finish the channel, so this must not read as success.
+    pub cancelled: bool,
     /// Stopped because the API refused, e.g. exhausted quota. Non-None means
     /// the run is resumable and the error should reach the caller.
     pub stopped_by: Option<V3Error>,
@@ -156,6 +159,17 @@ impl<C: YoutubeV3> V3App<C> {
                  the resume token is stored, so re-running continues where this stopped"
             );
         }
+        if report.cancelled {
+            // Everything the run queued is written by now - the writer is
+            // drained above - so the only thing missing is the rest of the
+            // channel. That is a non-zero exit, not an error message.
+            eprintln!(
+                "[summary] stopped by Ctrl+C after {} page(s), {} video(s). The resume token is \
+                 stored, so re-running continues where this stopped.",
+                report.pages, report.videos
+            );
+            std::process::exit(crate::cancel::EXIT_CODE_INTERRUPTED);
+        }
         Ok(())
     }
 
@@ -241,9 +255,9 @@ impl<C: YoutubeV3> V3App<C> {
     async fn harvest_channel(
         &self,
         input: &str,
-        limit: u64,
+        limit: Option<u64>,
         collect_playlists: bool,
-        playlist_limit: u64,
+        playlist_limit: Option<u64>,
         incremental: bool,
         filter: &VideoFilter,
     ) -> anyhow::Result<ChannelRunReport> {
@@ -367,9 +381,18 @@ impl<C: YoutubeV3> V3App<C> {
         let mut latest_published: Option<chrono::DateTime<chrono::FixedOffset>> = None;
         let mut complete = false;
         let mut truncated = false;
+        let mut cancelled = false;
         let mut stopped_by: Option<V3Error> = None;
 
         loop {
+            // Between pages, which is the only point that costs nothing: a page
+            // is written as a unit, so stopping here cannot lose half of one.
+            if crate::cancel::is_cancelled() {
+                cancelled = true;
+                eprintln!("[cancel] stopping before page {} of the harvest", pages + 1);
+                break;
+            }
+
             let page = match self
                 .client
                 .list_playlist_items(&channel.uploads_playlist_id, page_token.as_deref())
@@ -438,7 +461,11 @@ impl<C: YoutubeV3> V3App<C> {
                     }
                 }
 
-                if videos_written + rows.len() as u64 >= limit {
+                // A run without `--limit` keeps every match, so the test is
+                // skipped rather than compared against a stand-in ceiling.
+                if let Some(limit) = limit
+                    && videos_written + rows.len() as u64 >= limit
+                {
                     truncated = true;
                     break;
                 }
@@ -609,7 +636,9 @@ impl<C: YoutubeV3> V3App<C> {
             .send(V3DbAction::MarkSynced {
                 channel_id: channel.id.clone(),
                 latest_published_at: latest_published,
-                complete,
+                // A cancelled run never marks a channel complete, however far
+                // along the playlist it got.
+                complete: complete && !cancelled,
                 filter_identity: filter.identity(),
             })
             .await;
@@ -617,8 +646,10 @@ impl<C: YoutubeV3> V3App<C> {
         eprintln!(
             "[summary] v3 channel {}: {videos_written} videos, {pages} pages{}",
             channel.id,
-            if complete {
+            if complete && !cancelled {
                 " - complete"
+            } else if cancelled {
+                " - stopped by Ctrl+C, last_full_sync_at not updated"
             } else {
                 " - incomplete, last_full_sync_at not updated"
             }
@@ -630,6 +661,7 @@ impl<C: YoutubeV3> V3App<C> {
             pages,
             resumed_from_page,
             truncated,
+            cancelled,
             stopped_by,
         })
     }
@@ -641,12 +673,21 @@ impl<C: YoutubeV3> V3App<C> {
         self.db.harvest_resume_token(channel_id).await
     }
 
-    async fn harvest_channel_playlists(&self, channel_id: &str, limit: u64) -> anyhow::Result<()> {
+    async fn harvest_channel_playlists(
+        &self,
+        channel_id: &str,
+        limit: Option<u64>,
+    ) -> anyhow::Result<()> {
         let mut page_token: Option<String> = None;
         let mut pages = 0usize;
         let mut count = 0u64;
 
         loop {
+            if crate::cancel::is_cancelled() {
+                eprintln!("[cancel] stopped playlist discovery after {count} playlist(s)");
+                return Ok(());
+            }
+
             let page = self
                 .client
                 .list_channel_playlists(channel_id, page_token.as_deref())
@@ -654,7 +695,9 @@ impl<C: YoutubeV3> V3App<C> {
             pages += 1;
 
             for resource in &page.items {
-                if count >= limit {
+                if let Some(limit) = limit
+                    && count >= limit
+                {
                     eprintln!("[v3] playlist limit of {limit} reached");
                     return Ok(());
                 }

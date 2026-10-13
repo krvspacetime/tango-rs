@@ -8,12 +8,12 @@ pub enum Event {
     HarvestPlaylist {
         url: String,
         collect_videos: bool,
-        video_limit: u64,
+        video_limit: Option<u64>,
         output: Option<String>,
     },
     HarvestChannel {
         url: String,
-        limit: u64,
+        limit: Option<u64>,
         /// Requested tabs, empty when the default should apply.
         tab: Vec<String>,
         all_tabs: bool,
@@ -28,9 +28,9 @@ pub enum Event {
         full: bool,
         skip_channel_refresh: bool,
         collect_playlists: bool,
-        playlist_limit: u64,
+        playlist_limit: Option<u64>,
         collect_videos: bool,
-        video_limit: u64,
+        video_limit: Option<u64>,
         output: Option<String>,
     },
 }

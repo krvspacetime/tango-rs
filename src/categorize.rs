@@ -20,10 +20,6 @@ use crate::services::youtube::backend::YoutubeBackend;
 use crate::services::youtube::v3::selector::{ChannelSelector, parse_channel_selector};
 use crate::services::youtube::ytdlp::YtdlpBackend;
 
-/// Effectively unbounded. A channel with more Shorts than this is not a thing,
-/// and passing a real ceiling would silently under-count.
-const UNBOUNDED: u64 = 1_000_000;
-
 /// Turns whatever the user typed into a channel URL.
 ///
 /// The tab is appended by `normalize_channel_url`, which only does so for
@@ -84,7 +80,7 @@ impl Categorizer {
 
         let entries = self
             .backend
-            .extract_channel(&url, UNBOUNDED, "shorts")
+            .extract_channel(&url, None, "shorts")
             .await
             .map_err(|e| anyhow::anyhow!("could not list the Shorts tab: {e:#}"))?;
 

@@ -330,7 +330,10 @@ buffered in memory.
 ### Harvest a channel
 
 ```powershell
-# One tab.
+# The whole videos tab - no --limit means no cap.
+cargo run -- channel "https://www.youtube.com/@example"
+
+# One tab, capped.
 cargo run -- channel "https://www.youtube.com/@example" --limit 10
 
 # Several tabs, ten from each.
@@ -346,13 +349,13 @@ cargo run -- channel "https://www.youtube.com/@example" `
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `--limit` | `5` | Hard cap. **Per tab.** Page size for yt-dlp; stopping count for v3. |
+| `--limit` | none | Hard cap when given. **Per tab.** Page size for yt-dlp; stopping count for v3. |
 | `--tab` | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeatable. yt-dlp only. |
 | `--all-tabs` | off | All four tabs in one run. yt-dlp only. |
 | `--collect-playlists` | off | Equivalent to adding `playlists` to the tab list |
-| `--playlist-limit` | `5` | |
+| `--playlist-limit` | none | |
 | `--collect-videos` | off | Videos per discovered playlist |
-| `--video-limit` | `5` | |
+| `--video-limit` | none | |
 | `--skip-existing` | off | Resume mode: skip videos already stored. Harvests are incremental by default; this is the older explicit spelling. |
 | `--full` | off | Re-fetch everything, ignoring what is already stored |
 | `--skip-channel-refresh` | off | Skip the `/about` metadata fetch |
@@ -366,6 +369,16 @@ Each run also records which tab every video came from, and stamps
 [summary] tab videos: 25 harvested, 0 failed, 0 skipped, 25 linked to uploads playlist
 [summary] channel sync: complete - last_full_sync_at updated
 ```
+
+Without `--limit` a tab is harvested **to the end**, so the harvest is bounded
+by the channel rather than by a default nobody asked for. Pass `--limit` for a
+cheap trial run or a bounded refresh.
+
+Ctrl+C stops a run rather than killing it: the in-flight yt-dlp call is
+abandoned, the queued writes are drained, `last_full_sync_at` is left alone, and
+the process exits `130`. Re-running the same command continues from what is
+stored. A second Ctrl+C exits immediately. See
+[docs/commands.md](docs/commands.md#stopping-a-run-with-ctrlc).
 
 Harvests are **incremental by default**: a v3 run stops once a page is entirely
 older than `channels.latest_published_at`, and a yt-dlp run skips videos already
@@ -455,7 +468,7 @@ Two caveats on data fidelity, both current behaviour rather than misconfiguratio
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # 163 tests, all offline
+cargo test       # 181 tests, all offline
 ```
 
 The tests are all offline and need neither a database nor a network: they cover
@@ -474,14 +487,13 @@ Beyond the status note at the top:
 - **Exit codes are unreliable on the yt-dlp path.** The process nearly always
   exits `0`, even when extraction or persistence failed. Each run prints
   `[summary]` lines with harvested, failed, and skipped counts — assert on those
-  rather than on `$?`. The v3 path does exit non-zero on an API error.
+  rather than on `$?`. The two exceptions are a v3 run that stopped on an API
+  error and a run stopped with Ctrl+C, which exits `130`. The v3 path does exit
+  non-zero on an API error.
 - **Extraction is sequential.** Each video is a separate subprocess at roughly
   10-17s, bounded by a 120s timeout and retried up to 3 times. That is fine for
   incremental updates, which re-fetch a known set; a first full harvest of a
   large channel is expected to use the Data API v3 backend.
-- **No unbounded mode.** `--limit` is always applied. `--all-tabs` covers every
-  tab, but not every video within a tab. `last_full_sync_at` records whether a
-  channel is actually complete.
 - **Four of seven tabs.** `videos`, `shorts`, `live`, and `playlists` are
   harvestable in one run. `posts` and `community` are not implemented — `/about`
   is used only for channel metadata, not as a data source.

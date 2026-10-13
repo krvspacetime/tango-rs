@@ -21,7 +21,8 @@ const ALL_TABS: [&str; 4] = ["videos", "shorts", "live", "playlists"];
 #[derive(Clone)]
 struct HarvestChannelArgs<'a> {
     url: &'a str,
-    limit: u64,
+    /// `None` harvests the tab to the end, which is the default now.
+    limit: Option<u64>,
     tab: &'a [String],
     all_tabs: bool,
     /// Applied to the flat listing, before extraction, so an excluded video
@@ -30,9 +31,9 @@ struct HarvestChannelArgs<'a> {
     skip_existing: bool,
     skip_channel_refresh: bool,
     collect_playlists: bool,
-    playlist_limit: u64,
+    playlist_limit: Option<u64>,
     collect_videos: bool,
-    video_limit: u64,
+    video_limit: Option<u64>,
     output: Option<&'a str>,
 }
 
@@ -43,6 +44,18 @@ struct TabResult {
     complete: bool,
     channel_id: Option<String>,
     latest_published_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    /// The pass stopped on Ctrl+C, which is not the same as running out of
+    /// videos and must not be recorded as a complete sync.
+    cancelled: bool,
+}
+
+/// How a limit reads in a log line. An unbounded run is the default now, so a
+/// capped run and an uncapped one must not look alike in the output.
+fn describe_limit(limit: Option<u64>) -> String {
+    match limit {
+        Some(limit) => format!("limit {limit} per tab"),
+        None => "no limit - every tab to the end".to_string(),
+    }
 }
 
 /// Error text from yt-dlp meaning the channel simply has no such tab.
@@ -306,7 +319,7 @@ impl<B: YoutubeBackend> App<B> {
         &self,
         url: &str,
         collect_videos: bool,
-        video_limit: u64,
+        video_limit: Option<u64>,
         output: Option<&str>,
     ) -> anyhow::Result<()> {
         eprintln!(
@@ -326,13 +339,23 @@ impl<B: YoutubeBackend> App<B> {
         // 2. Opt-in: Fetch individual video details sequentially up to limit
         if collect_videos {
             if let Some(mut entries) = playlist.entries {
-                entries.truncate(video_limit as usize);
+                // Only a run that asked for a cap truncates; otherwise every
+                // member is harvested.
+                if let Some(limit) = video_limit {
+                    entries.truncate(limit as usize);
+                }
                 let total = entries.len();
                 eprintln!("[playlist] processing {total} videos inside playlist...");
 
                 // --flat-playlist does not emit per-entry `playlist_index`, so
                 // ordering comes from the listing order itself.
                 for (position, entry) in entries.into_iter().enumerate() {
+                    if crate::cancel::is_cancelled() {
+                        eprintln!(
+                            "[cancel] playlist run stopped after {harvested} of {total} video(s)"
+                        );
+                        break;
+                    }
                     let video_url = format!("https://www.youtube.com/watch?v={}", entry.id);
                     let video_start = Instant::now();
 
@@ -395,10 +418,10 @@ impl<B: YoutubeBackend> App<B> {
         let tabs = resolve_tabs(args.tab, args.all_tabs, args.collect_playlists);
 
         eprintln!(
-            "[event] handling HarvestChannel for: {} (tabs: {}, limit {} per tab)",
+            "[event] handling HarvestChannel for: {} (tabs: {}, {})",
             args.url,
             tabs.join(", "),
-            args.limit
+            describe_limit(args.limit)
         );
 
         // Loaded once for the whole run. A resumed or incremental harvest
@@ -427,9 +450,21 @@ impl<B: YoutubeBackend> App<B> {
         // A tab is only complete if the listing came back short of the limit,
         // meaning yt-dlp ran out of entries rather than being cut off.
         let mut complete = true;
+        let mut cancelled = false;
         let mut latest_published: Option<chrono::DateTime<chrono::FixedOffset>> = None;
 
         for tab in &tabs {
+            // Checked before the tab rather than after: a cancelled run should
+            // not start a listing that costs minutes.
+            if crate::cancel::is_cancelled() {
+                cancelled = true;
+                complete = false;
+                eprintln!(
+                    "[cancel] skipping the remaining tab(s) after {}",
+                    tabs.join(", ")
+                );
+                break;
+            }
             if tab == "playlists" {
                 self.harvest_channel_playlists(&args).await?;
             } else {
@@ -450,6 +485,7 @@ impl<B: YoutubeBackend> App<B> {
                 if !result.complete {
                     complete = false;
                 }
+                cancelled |= result.cancelled;
                 if channel_id.is_none() {
                     channel_id = result.channel_id;
                 }
@@ -470,13 +506,17 @@ impl<B: YoutubeBackend> App<B> {
                 .send(DbAction::MarkChannelSynced {
                     channel_id: id,
                     latest_published_at: latest_published,
-                    complete,
+                    // A cancelled run is never a complete one, whatever the
+                    // tabs it did finish reported.
+                    complete: complete && !cancelled,
                 })
                 .await;
             eprintln!(
                 "[summary] channel sync: {}",
-                if complete {
+                if complete && !cancelled {
                     "complete - last_full_sync_at updated"
+                } else if cancelled {
+                    "interrupted by Ctrl+C - last_full_sync_at not updated, re-run to continue"
                 } else {
                     "incomplete - a tab hit the limit, last_full_sync_at not updated"
                 }
@@ -517,7 +557,7 @@ impl<B: YoutubeBackend> App<B> {
     async fn harvest_channel_tab(
         &self,
         url: &str,
-        limit: u64,
+        limit: Option<u64>,
         tab: &str,
         output: Option<&str>,
         skip: &HashSet<String>,
@@ -538,6 +578,17 @@ impl<B: YoutubeBackend> App<B> {
             Ok(entries) => entries,
             Err(e) => {
                 let message = format!("{e:#}");
+                // A cancelled listing is not a failed channel: it is the
+                // Ctrl+C path, and the run must report that rather than blame
+                // the tab.
+                if crate::cancel::is_cancelled() {
+                    return Ok(TabResult {
+                        complete: false,
+                        channel_id: None,
+                        latest_published_at: None,
+                        cancelled: true,
+                    });
+                }
                 if is_missing_tab(&message) {
                     // An absent tab is an empty tab, not a failure.
                     eprintln!("[channel] this channel has no {tab} tab, skipping");
@@ -545,6 +596,7 @@ impl<B: YoutubeBackend> App<B> {
                         complete: true,
                         channel_id: None,
                         latest_published_at: None,
+                        cancelled: false,
                     });
                 }
                 // Anything else is a real listing failure. Keep the other tabs
@@ -554,15 +606,32 @@ impl<B: YoutubeBackend> App<B> {
                     complete: false,
                     channel_id: None,
                     latest_published_at: None,
+                    cancelled: false,
                 });
             }
         };
-        entries.truncate(limit as usize);
+        // Only a capped run truncates; an uncapped listing is whatever yt-dlp
+        // enumerated, which is already the whole tab.
+        if let Some(limit) = limit {
+            entries.truncate(limit as usize);
+        }
         let total = entries.len();
-        // Fewer entries than the limit means the channel tab is exhausted.
-        let complete = total < limit as usize;
+        // Fewer entries than the limit means the channel tab is exhausted. With
+        // no limit there is nothing short of the end to come back against, so
+        // an uncapped listing is complete by construction.
+        let mut complete = match limit {
+            Some(limit) => total < limit as usize,
+            None => true,
+        };
+        let mut cancelled = false;
 
         for entry in entries.iter() {
+            // Before anything else, including the cheap filter and skip tests:
+            // the point is to stop, and the rest of this body is bookkeeping.
+            if crate::cancel::is_cancelled() {
+                cancelled = true;
+                break;
+            }
             // Before the extraction, which is the point: 10-17s per video.
             if !filter.is_empty() && !filter.matches(&entry.title) {
                 filtered += 1;
@@ -657,19 +726,39 @@ impl<B: YoutubeBackend> App<B> {
                     }
                 }
                 Err(e) => {
+                    // A cancelled extraction is not a failed video. Counting
+                    // it as one points the reader at a YouTube problem that
+                    // is not what happened.
+                    if crate::cancel::is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
                     failed += 1;
                     eprintln!("[channel][warn] failed {}: {e:#}", entry.id);
                 }
             }
         }
 
+        // Every exit from the loop that was a cancellation lands here, so the
+        // flag's effect on completeness and the message about it are stated
+        // once. `complete` starts true on an uncapped run, so a break has to
+        // clear it explicitly or the tab would be recorded as harvested to the
+        // end.
+        if cancelled {
+            complete = false;
+            eprintln!(
+                "[cancel] stopped the {tab} tab after {} of {total} entries",
+                harvested + skipped + filtered
+            );
+        }
+
         eprintln!(
             "[summary] tab {tab}: {harvested} harvested, {failed} failed, {skipped} skipped, \
              {filtered} filtered out, {uploads_linked} linked to uploads playlist{}",
-            if complete {
-                ""
-            } else {
-                " (hit the limit - tab not complete)"
+            match (complete, cancelled) {
+                (true, _) => "",
+                (false, true) => " (stopped by Ctrl+C - tab not complete)",
+                (false, false) => " (hit the limit - tab not complete)",
             }
         );
 
@@ -681,6 +770,7 @@ impl<B: YoutubeBackend> App<B> {
             complete,
             channel_id,
             latest_published_at: latest_published,
+            cancelled,
         })
     }
 
@@ -692,10 +782,16 @@ impl<B: YoutubeBackend> App<B> {
             .await
         {
             Ok(mut playlists) => {
-                playlists.truncate(args.playlist_limit as usize);
+                if let Some(limit) = args.playlist_limit {
+                    playlists.truncate(limit as usize);
+                }
                 playlists
             }
             Err(e) => {
+                if crate::cancel::is_cancelled() {
+                    eprintln!("[cancel] playlist discovery stopped");
+                    return Ok(());
+                }
                 eprintln!("[channel-playlists][error] failed to list playlists: {e:#}");
                 return Ok(());
             }
@@ -703,6 +799,10 @@ impl<B: YoutubeBackend> App<B> {
 
         let mut skipped = 0usize;
         for playlist in playlists {
+            if crate::cancel::is_cancelled() {
+                eprintln!("[cancel] playlist run stopped before {}", playlist.id);
+                break;
+            }
             // A single unresolvable playlist must not abort the whole
             // harvest. Losing everything after one bad id is far worse than
             // skipping it.

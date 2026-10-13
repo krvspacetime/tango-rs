@@ -237,9 +237,10 @@ pub struct PlaylistCommand {
     /// whether to also extract the videos associated with this playlist.
     pub collect_videos: bool,
 
-    #[argh(option, default = "5")]
-    /// limit on how many videos to collect inside this playlist (default: 5).
-    pub video_limit: u64,
+    #[argh(option)]
+    /// limit on how many videos to collect inside this playlist. omitted by
+    /// default, which collects every member.
+    pub video_limit: Option<u64>,
 
     #[argh(option)]
     /// write a JSON snapshot of the harvested video records to this path. a
@@ -254,9 +255,11 @@ pub struct ChannelCommand {
     #[argh(positional)]
     pub url: String,
 
-    #[argh(option, default = "5")]
-    /// limit the number of channel entries (standard videos) to harvest (default: 5).
-    pub limit: u64,
+    #[argh(option)]
+    /// limit the number of channel entries (standard videos) to harvest.
+    /// omitted by default, which harvests the tab to the end. pass a number
+    /// for a cheap trial run or a partial refresh.
+    pub limit: Option<u64>,
 
     #[argh(option)]
     /// channel tab to collect: 'videos', 'shorts', 'live', or 'playlists'.
@@ -275,17 +278,19 @@ pub struct ChannelCommand {
     /// whether to also discover and collect playlists owned by this channel.
     pub collect_playlists: bool,
 
-    #[argh(option, default = "5")]
-    /// limit on how many playlists to collect (default: 5).
-    pub playlist_limit: u64,
+    #[argh(option)]
+    /// limit on how many playlists to collect. omitted by default, which
+    /// collects them all.
+    pub playlist_limit: Option<u64>,
 
     #[argh(switch)]
     /// whether to also extract the videos belonging to discovered playlists (requires --collect-playlists).
     pub collect_videos: bool,
 
-    #[argh(option, default = "5")]
-    /// limit on how many videos to collect per playlist (default: 5).
-    pub video_limit: u64,
+    #[argh(option)]
+    /// limit on how many videos to collect per playlist. omitted by default,
+    /// which collects every member.
+    pub video_limit: Option<u64>,
 
     #[argh(option)]
     /// keep only videos whose title contains this phrase, case-insensitive.
