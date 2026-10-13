@@ -6,9 +6,11 @@ yt-dlp.exe
 # Project documentation is tracked.
 mayhem/
 yt-subs/
-# Separate projects with their own repositories, living in the working tree
-# only so both can be opened from here. Not part of tango-rs. Note that git
-# does not read a trailing "# comment" as a comment - it becomes part of the
-# pattern and matches nothing.
+# /api/ is a clone of another project (github.com/krvspacetime/eza-rs) that
+# lives in the working tree only so it can be opened from here. Not ours.
+# Note that git does not read a trailing "# comment" as a comment - it
+# becomes part of the pattern and matches nothing.
 /api/
-/tango-api/
+# tango-api/ is tracked: it is the HTTP API over this database, and it has
+# no remote of its own.
+/tango-api/target/
