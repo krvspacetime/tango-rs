@@ -261,10 +261,10 @@ cargo run -- search "quantum computr" --no-fuzzy    # full-text only
 ```
 
 Searches everything harvested — videos, playlists, and transcripts — from the
-database. Full-text title hits rank above fuzzy title matches, which rank above
-transcript hits: a title match says a video is *about* X, a transcript match
-only that X was said somewhere in it. Transcript results carry a seek position,
-so they link straight to the moment. See
+database. Full-text title/description hits rank above fuzzy title matches, which
+rank above transcript hits: a title match says a video is *about* X, a transcript
+match only that X was said somewhere in it. Transcript results carry a seek
+position, so they link straight to the moment. See
 [docs/commands.md](docs/commands.md#search).
 
 ## Diagnose an install
@@ -412,10 +412,11 @@ cargo run -- search "spider web" --channel UCHnyfMqiRRG1u-2MsSQLbXA
 cargo run -- search "spider web" --json
 ```
 
-The fuzzy tier has a noise floor — a nonsense query scores 0.36 against
-unrelated titles, against 0.40 for a genuine typo — so `--no-fuzzy` is worth it
-for a precise query. Details in
-[docs/commands.md](docs/commands.md#search).
+The fuzzy tier matches **whole words** within `pg_trgm.strict_word_similarity_threshold`
+(0.5), so a typo like `spder man` still finds Spider-Man while `podracing` no
+longer matches every video whose title contains the word "Podcast". `--no-fuzzy`
+is still worth it for a precise query. Details in
+[docs/commands.md](docs/commands.md#the-fuzzy-tier-matches-whole-words).
 
 ## How it works
 

@@ -47,8 +47,9 @@ pub struct SearchQuery {
     pub channel_id: Option<String>,
     /// Postgres text search configuration, e.g. `english`, `spanish`, `simple`.
     pub text_config: String,
-    /// Include the fuzzy trigram tier. See the note on the SQL: it has a noise
-    /// floor, so a precise query may want this off.
+    /// Include the fuzzy trigram tier. See the note on the SQL: it matches
+    /// whole words, so it forgives a typo without matching a fragment of an
+    /// unrelated one, and a well-formed query may still want it off.
     pub include_fuzzy: bool,
     /// Include transcript full-text hits.
     ///

@@ -14,8 +14,10 @@ pub struct SearchParams {
     pub page_size: Option<u32>,
     pub exact_only: Option<bool>,
     pub channel_id: Option<String>,
-    /// Drop the fuzzy trigram tier. Transcript hits are *not* affected: they
-    /// are real full-text, and asking for precision should not discard them.
+    /// Drop the fuzzy trigram tier. It matches whole words, so it forgives a
+    /// typo; this asks for the exact answer instead. Transcript hits are *not*
+    /// affected: they are real full-text, and asking for precision should not
+    /// discard them.
     pub no_fuzzy: Option<bool>,
     pub no_transcripts: Option<bool>,
     /// Advisory. The generated tsvector columns are fixed at `english`, so a

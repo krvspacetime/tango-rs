@@ -36,6 +36,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_0014_search_count::Migration),
             Box::new(m20260101_0015_captions_available_meaning::Migration),
             Box::new(m20260101_0016_harvest_filter_identity::Migration),
+            Box::new(m20260101_0017_strict_fuzzy::Migration),
         ]
     }
 }
@@ -87,3 +88,4 @@ pub mod m20260101_0013_backfill_captions_available;
 pub mod m20260101_0014_search_count;
 pub mod m20260101_0015_captions_available_meaning;
 pub mod m20260101_0016_harvest_filter_identity;
+pub mod m20260101_0017_strict_fuzzy;

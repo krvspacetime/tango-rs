@@ -598,7 +598,7 @@ function, so a total and a page cannot disagree.
 | --- | --- | --- |
 | 2 | `fts` | `ts_rank` over the generated `fts` column (title weight A, description B) |
 | 2 | `substring` | `--exact` literal title match |
-| 1 | `fuzzy` | `word_similarity` over the trigram-indexed title |
+| 1 | `fuzzy` | `strict_word_similarity` over the trigram-indexed title, whole words only |
 | 0 | `transcript` | `ts_rank` over the transcript document's generated `tsv` |
 
 Transcripts get their own tier rather than a lower `score` because they are
@@ -613,9 +613,9 @@ same suppression the fuzzy branches use — so the same video never appears twic
 ### `--no-fuzzy` does not drop transcripts
 
 They are separate parameters, on purpose. Fuzzy matching is trigram similarity
-over titles and has a noise floor; transcript matching is real full-text and is
-precise. `--no-fuzzy` asks for precision, and throwing the precise tier away with
-the noisy one would not be that.
+over whole words in a title and tolerates typos; transcript matching is real
+full-text and is exact. `--no-fuzzy` asks for precision, and throwing the precise
+tier away with the tolerant one would not be that.
 
 ### Transcript hits carry a position
 
@@ -660,21 +660,46 @@ were clearly there to achieve. The column is `score`, not `rank`, because
 PostgreSQL parses `rank` in a `UNION`'s `ORDER BY` as the window function and
 rejects it.
 
-### The fuzzy tier has a noise floor
+### The fuzzy tier matches whole words
 
-Trigram matching is tolerant by design, which means it also returns noise.
-Measured on this corpus:
+Trigram matching is tolerant by design, which means it can also match a
+*fragment* of a word rather than the word. The old gate,
+`word_similarity(query, title) > 0.3`, sat exactly on that floor instead of
+above it: `pod` is the first trigram of `podracing` and the start of
+`Podcast`, so
 
-| Query | Best `word_similarity` |
-| --- | --- |
-| `the` | 1.000 (correct) |
-| `quantum computr` (typo) | 0.500 (correct) |
-| `spder man` (typo) | 0.400 (correct) |
-| **`zzzznotathing` (nonsense)** | **0.357 (false positive)** |
-| `aaaaaaaaaa` (nonsense) | 0.250 (correctly rejected) |
+```text
+word_similarity('podracing', 'Podcast')                = 0.300
+word_similarity('podracing', 'Podracing explained...') = 1.000
+```
 
-No threshold separates a genuine typo from nonsense. For a well-formed query,
-`--no-fuzzy` gives full precision:
+Every title in a podcast channel scored precisely the floor, and `> 0.3` let
+them all through. Measured over 8,748 videos, `podracing` returned 737 fuzzy
+hits and 31 pages, of which two rows were about podracing at all.
+
+The gate is now **strict** word similarity — `query <% title`, which only
+considers extents bounded by non-word characters, so a fragment cannot match:
+
+| Query | Hits before | Hits after |
+| --- | --- | --- |
+| `podracing` | 737 | 5 |
+| `zzzznotathing` | many | 0 |
+
+Strictness costs nothing for the case a threshold exists for. A typo is a
+whole-word difference, not a fragment of one, and both scorers agree on it:
+
+```text
+strict_word_similarity('spder man', 'Blood Pact: Spider-Man (Pt. 1)') = 0.615
+word_similarity     ('spder man', 'Blood Pact: Spider-Man (Pt. 1)') = 0.615
+```
+
+so `search "spder man"` still returns the Spider-Man episodes. The threshold is
+`pg_trgm.strict_word_similarity_threshold` (0.5 by default) rather than a
+literal in the query, which is also what lets the GIN trigram index serve the
+comparison — the old function call could not use it and evaluated on every row.
+
+`--no-fuzzy` still gives full precision, and is still worth it when the query is
+well-formed and the fuzzy tier's tolerance is not what you asked for:
 
 ```powershell
 cargo run -- search "spider web" --no-fuzzy

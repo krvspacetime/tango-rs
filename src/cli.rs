@@ -173,9 +173,9 @@ pub struct SearchCommand {
     pub lang: String,
 
     #[argh(switch)]
-    /// drop the fuzzy tier and return only full-text matches. trigram
-    /// matching has a noise floor - a nonsense query can score 0.36 against
-    /// an unrelated title - so this is worth it for a precise query.
+    /// drop the fuzzy tier and return only full-text matches. the fuzzy tier
+    /// matches whole words, so it is typo-tolerant; this asks for the exact
+    /// answer instead.
     pub no_fuzzy: bool,
 
     #[argh(switch)]
