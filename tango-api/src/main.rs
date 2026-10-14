@@ -148,14 +148,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()
         .map_err(|e| format!("invalid address {}: {e}", config.server_addr()))?;
 
-    // Printed before the listener, so a log line is never ambiguous about which
-    // database answered it.
+    // Bound before the log line, not after. This used to print "listening on
+    // 127.0.0.1:3000" and only then call bind, so a port already in use
+    // produced a line claiming the server was up and an error saying it was
+    // not - and the first of those is the one a person reading a terminal
+    // believes.
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+        format!("could not bind {addr}: {e}. Another tango-api is probably already running: \
+                 Get-NetTCPConnection -LocalPort {} -State Listen", addr.port())
+    })?;
+
+    // After the bind, and still naming the database, so a log line is never
+    // ambiguous about which one answered it.
     match config.profile_name() {
         Some(name) => tracing::info!("tango-api listening on {addr}, profile {name}"),
         None => tracing::info!("tango-api listening on {addr}, default database"),
     }
 
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
