@@ -14,6 +14,7 @@ see [todo.md](todo.md).
 - [playlist](#playlist)
 - [channel](#channel)
 - [search](#search)
+- [bootstrap](#bootstrap)
 - [migrate](#migrate)
 - [doctor](#doctor)
 - [transcript](#transcript)
@@ -817,6 +818,49 @@ caption track says nothing about auto-generated ones.
 
 A channel that is not `fully harvested` stopped before the end, so its video list
 may be partial — `last_full_sync_at` is what that means.
+
+## bootstrap
+
+Gets from nothing to a working database. One command, four steps: find or write
+a `.env`, connect, apply the schema, report every layer through `doctor`.
+
+```powershell
+cargo run -- bootstrap
+cargo run -- --profile staging bootstrap
+```
+
+```text
+[bootstrap] configuration: /home/you/tango/.env
+[bootstrap] default database
+[bootstrap] database: connected
+[bootstrap] schema: applying 18 migration(s)
+  - m20260101_000001_create_schema
+  ...
+[bootstrap] schema: up to date
+
+  ok     yt-dlp    2026.08.19
+  ok     database  connected
+  ok     schema    18 migrations applied
+  ok     data      database is empty - run a harvest
+  ok     search    search_content is callable
+```
+
+It refuses early, and says what to do next when it cannot continue — a missing
+`.env` is written as a template and the command stops with the `CREATE ROLE` /
+`CREATE DATABASE` to run; a failed connection prints the same. Exit code is
+non-zero until the install is actually finished, so a scripted setup stops where
+it should.
+
+It does not create a database or a role (that needs a superuser and a password
+it should not guess), install yt-dlp, or harvest anything. Those are section 2,
+section 4, and a harvest respectively.
+
+`migrate` is also available from the API binary, so serving a corpus harvested
+elsewhere does not require installing the harvester:
+
+```powershell
+cargo run -p tango-api -- migrate
+```
 
 ## migrate
 

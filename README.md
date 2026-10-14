@@ -35,9 +35,10 @@ does not download media or caption files.
 | --- | --- |
 | **[docs/setup.md](docs/setup.md)** | Full setup: Rust, PostgreSQL, schema, yt-dlp, `.env`, verification, troubleshooting |
 | **[docs/commands.md](docs/commands.md)** | Every command and flag, what it persists, FTS queries, recipes |
+| **[docs/api.md](docs/api.md)** | The HTTP API: every endpoint, its parameters, and the semantics that are easy to get wrong |
 | **[docs/architecture.md](docs/architecture.md)** | Design, layer boundaries, and the Data API v3 discussion |
 | **[docs/todo.md](docs/todo.md)** | Gap analysis, known bugs, roadmap |
-| **[src/migration/](src/migration/)** | Versioned schema migrations, applied by `tango-rs migrate` |
+| **[tango-core/src/migration/](tango-core/src/migration/)** | Versioned schema migrations, applied by `tango-rs migrate` or `tango-api migrate` |
 
 ## Requirements
 
@@ -86,16 +87,30 @@ dev and staging respectively.
 
 ## Quick start
 
-### 1. PostgreSQL
+### 1. `tango-rs bootstrap`
 
-Create a role and database:
+One command does the setup, and says what is still missing when it cannot:
+
+```powershell
+cargo run -- bootstrap
+```
+
+It writes a `.env` if there is not one, connects, applies the schema, and then
+reports every layer through `doctor`. It deliberately does not create a database
+or a role — that needs a superuser this tool does not have — and prints the SQL
+to run when the connection fails. See
+[docs/setup.md](docs/setup.md#1-tango-rs-bootstrap).
+
+### 2. PostgreSQL
+
+If you would rather do it by hand:
 
 ```sql
 CREATE ROLE tango WITH LOGIN PASSWORD 'replace-this-password';
 CREATE DATABASE tango OWNER tango;
 ```
 
-### 2. Schema
+### 3. Schema
 
 The schema is applied by the built-in migrator, not by hand:
 
@@ -128,7 +143,7 @@ cargo run -- migrate --down 1
 
 To rebuild from scratch, drop the database and run `migrate` again.
 
-### 3. yt-dlp
+### 4. yt-dlp
 
 Place the executable in the repository root, which is the default lookup path:
 
@@ -144,7 +159,7 @@ failure:
 .\yt-dlp.exe --update
 ```
 
-### 4. Configuration
+### 5. Configuration
 
 Create `.env` in the repository root. It is gitignored; never commit it.
 
@@ -190,14 +205,14 @@ the URL the provider gave you. Walkthrough in
 Configuration loads *before* CLI parsing, so a valid `.env` is needed even for
 `--help`.
 
-### 5. Build and run
+### 6. Build and run
 
 ```powershell
 cargo build
 cargo run -- --help
 ```
 
-### 6. Verify
+### 7. Verify
 
 ```powershell
 cargo run -- video "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -218,7 +233,7 @@ isolation, is in [docs/setup.md](docs/setup.md#verifying-the-installation).
 
 ```text
 tango-rs [--backend <backend>] <video|playlist|channel> <url> [options]
-tango-rs <migrate|categorize|search|doctor|transcript> [options]
+tango-rs <bootstrap|migrate|categorize|search|doctor|transcript|status> [options]
 ```
 
 `--backend ytdlp` is the default (`yt-dlp` is accepted as a synonym).
@@ -426,6 +441,23 @@ longer matches every video whose title contains the word "Podcast". `--no-fuzzy`
 is still worth it for a precise query. Details in
 [docs/commands.md](docs/commands.md#search).
 
+## The HTTP API
+
+`tango-api` serves the same database read-only, with no credentials of its own:
+
+```powershell
+cargo run -p tango-api            # 127.0.0.1:3000
+cargo run -p tango-api -- migrate # apply pending migrations
+curl "http://127.0.0.1:3000/search?q=spider+web&in=title,description"
+```
+
+It has videos, channels, playlists, transcript and search endpoints, and the
+search one calls the same library function the CLI does, so a result ranks
+identically in both. `migrate` is available here too, because the API reads a
+database it does not create and serving a corpus harvested elsewhere should not
+require installing the harvester. Full reference in
+[docs/api.md](docs/api.md).
+
 ## How it works
 
 ```text
@@ -447,6 +479,22 @@ CLI (argh) -> Event -> App dispatcher -> YoutubeBackend -> yt-dlp subprocess
 
 The database is the normalized long-lived store; JSON output is a per-run
 snapshot.
+
+### Layout
+
+```text
+tango-core/   the library: schema, backends, harvest and search pipelines
+src/          the tango-rs binary: argument parsing and output
+tango-api/    the tango-api binary: HTTP surface
+```
+
+One repository, three crates, one lockfile. The API and the harvester have to
+agree about the schema, about what a search field means, and about what a valid
+query is — and a disagreement there is silent, because both answers look like
+plausible results. The code they share lives in `tango-core` rather than being
+written twice: the `search_content` call, the field-list parsing and the query
+validation were all duplicated in the API, and each was a place for the two to
+drift. `cargo build --workspace` and `cargo test --workspace` cover all three.
 
 ### Data model
 

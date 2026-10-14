@@ -13,6 +13,7 @@ Everything needed to get `tango-rs` from a clean clone to a working harvest.
 
 - [Requirements](#requirements)
 - [1. Rust toolchain](#1-rust-toolchain)
+- [1a. `tango-rs bootstrap`](#1a-tango-rs-bootstrap)
 - [2. PostgreSQL](#2-postgresql)
 - [3. Database schema](#3-database-schema)
 - [4. yt-dlp](#4-yt-dlp)
@@ -43,6 +44,32 @@ cargo --version
 ```
 
 If the build fails with an edition-related error, `rustup update` will fix it.
+
+## 1a. `tango-rs bootstrap`
+
+Once the toolchain is there, this is the whole setup:
+
+```powershell
+cargo run -- bootstrap
+```
+
+It finds or writes a `.env`, connects, applies the schema, and then reports
+every layer through `doctor`. Each step that cannot be completed says what to do
+next, and exits non-zero, so a scripted install stops where it should.
+
+Two things it will not do, both deliberate:
+
+- **Create a database or a role.** That needs a superuser connection and a
+  password this tool should not be guessing. When the connection fails it
+  prints the `CREATE ROLE` / `CREATE DATABASE` to run.
+- **Install yt-dlp or harvest anything.** yt-dlp has its own installer, and an
+  installer that starts a network job is one nobody can predict the runtime of.
+  `doctor` reports the yt-dlp actually on the machine rather than one this would
+  have fetched.
+
+The rest of this page is the same setup by hand, and is worth reading once —
+particularly the managed-PostgreSQL section, which covers what `DB_SSLMODE` is
+for.
 
 ## 2. PostgreSQL
 
@@ -149,7 +176,7 @@ the migrator creates the tables, not the database.
 ## 3. Database schema
 
 The schema is applied by the built-in migrator, not by hand. Migrations live in
-`src/migration/` and are versioned, so you can always ask what a database has
+`tango-core/src/migration/` and are versioned, so you can always ask what a database has
 and what it is missing.
 
 ### 3.1 Create a fresh database
@@ -255,7 +282,10 @@ touched.
 
 ### 3.8 Changing the schema
 
-Add a migration under `src/migration/`, with its SQL in `src/migration/sql/`.
+Add a migration under `tango-core/src/migration/`, with its SQL in
+`tango-core/src/migration/sql/`, and register it in the `migrations()` list in
+`tango-core/src/migration/mod.rs` — the list is explicit, so a file that is not
+in it is never applied.
 Never edit an applied migration — every database that has already run it would
 diverge. Migrations are historical: `m20260101_000001_create_schema` does not
 contain the columns that 0002 and 0003 add, so the sequence reproduces the real

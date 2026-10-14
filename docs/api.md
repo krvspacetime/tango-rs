@@ -1,0 +1,142 @@
+# The HTTP API
+
+`tango-api` is a read-only HTTP view of the database `tango-rs` writes. It has
+no credentials of its own and no write path: whatever the CLI harvested, this
+serves.
+
+```powershell
+cargo run                          # 127.0.0.1:3000
+cargo run -- migrate               # apply pending schema migrations
+cargo run -- migrate --status      # list migrations, applied or pending
+curl "http://127.0.0.1:3000/search?q=spider+web"
+```
+
+| | |
+| --- | --- |
+| `GET /videos` | `page`, `page_size`, `sort_by`, `desc`, `channel_id`, `has_transcript` |
+| `GET /videos/{id}` | |
+| `GET /channels` | `page`, `page_size`, `sort_by`, `desc` |
+| `GET /channels/{id}` | accepts a `UC…` id or an `@handle` |
+| `GET /channels/{id}/stats` | harvest progress: video count, transcripts stored, still pending |
+| `GET /playlists` | `page`, `page_size`, `sort_by`, `desc`, `channel_id` |
+| `GET /playlists/{id}` | |
+| `GET /playlists/{id}/videos` | in playlist order, not sortable |
+| `GET /search` | `q`, `page`, `page_size`, `in`, `substring`, `channel_id`, `no_fuzzy`, `text_config` |
+| `GET /transcripts/search` | `query` or `q`, `page`, `page_size`, `video_id`, `lang`, `source`, `sort_by`, `require_all` |
+| `GET /videos/{id}/transcript` | the whole deduplicated body |
+
+## Search
+
+Searches videos, playlists and transcripts from the database. It calls the same
+function `tango-rs search` calls, with the same parameters, so a result ranks
+identically in both — a request answered here and the same request answered by
+the CLI are one query, not two implementations of one.
+
+```powershell
+curl "http://127.0.0.1:3000/search?q=spider+web"
+curl "http://127.0.0.1:3000/search?q=spider&in=title,description"
+curl "http://127.0.0.1:3000/search?q=web+slingin&substring=true&in=description"
+curl "http://127.0.0.1:3000/search?q=spider&channel=UCHnyfMqiRRG1u-2MsSQLbXA&page=2"
+```
+
+| Parameter | Default | Notes |
+| --- | --- | --- |
+| `q` | — | Required. `"quoted phrases"`, `OR`, and `-negation`. 3–100 characters |
+| `in` | `title,description,tags,transcript` | Comma separated. Which text may match |
+| `substring` | `false` | Literal matching over `in`, skipping the text index |
+| `channel` | — | A `UC…` id |
+| `no_fuzzy` | `false` | Drop the typo-tolerant tier |
+| `text_config` | `english` | Advisory — see below |
+| `page`, `page_size` | `1`, `24` | |
+
+### What a hit looks like
+
+```json
+{
+  "id": "wt4p2oalmRY",
+  "channel_id": "UCHnyfMqiRRG1u-2MsSQLbXA",
+  "title": "Is spider web really stronger than steel?",
+  "score": 0.993,
+  "match_tier": 2,
+  "matched_by": "fts",
+  "matched_field": "title",
+  "snippet": "Is »spider« »web« really stronger than steel",
+  "start_ms": null,
+  "url": "https://www.youtube.com/watch?v=wt4p2oalmRY"
+}
+```
+
+Three fields describe the match, and a client that wants to explain a result to
+a person needs all three:
+
+- **`matched_by`** — how: `fts`, `fuzzy`, `substring` or `transcript`.
+- **`matched_field`** — where: `title`, `description`, `tags` or `transcript`.
+  Null only for a fuzzy hit, which only ever looks at titles.
+- **`match_tier`** — how strong: `2` full text, `1` fuzzy title, `0` transcript.
+
+They are separate because they answer separate questions. A description-only hit
+is a weaker finding than a title hit about the same words, which is why the
+field orders ahead of the score, and why a video whose title and description
+both match is one result reporting its title.
+
+`url` seeks: a transcript hit carries `start_ms` and the link has `&t=`, so
+clicking a result opens the moment rather than the video.
+
+### `total` is exact
+
+The response carries `total`, `total_pages` and `has_more`. The total comes from
+`search_content_count()`, which counts the same `search_all_hits()` the page is
+drawn from — the same query by construction, so the two cannot drift apart.
+
+## Things worth knowing before you build on it
+
+**`in` refuses a field it does not know.** A misspelled field is a `400` with
+the valid list, not a silently narrower search — a narrower search that finds
+nothing is indistinguishable from a query with no matches. `desc`, `tag` and
+`transcripts` are accepted spellings.
+
+**Unknown query parameters are ignored.** A typo in a parameter name is a
+silently different request, which is the same class of problem as the one above
+and not yet fixed. Assert on the response, not on the absence of an error.
+
+**`text_config` is advisory.** The generated tsvector columns are built at
+`'english'`, so a different configuration changes how the query parses and not
+what is stored. It does not reindex anything.
+
+**`captions_available` is a real boolean for everything harvested after
+migration 0013.** A video nothing has ever looked at is still `null`, and it
+must stay that way: `null` means unknown and `false` means definitely none, and
+a planner that reads `null` as `false` skips videos that have captions.
+
+**`subtitle_availability` is not exposed.** It holds signed `timedtext` URLs,
+and publishing those hands a working credential to anyone who can read the API.
+`captions_available` is the fact worth having.
+
+**`transcript_status` is free text.** Written as `pending`, `fetched`,
+`no_transcript` or `failed`, with no CHECK constraint. Treat an unrecognised
+value as unknown.
+
+**`fully_harvested: false` means the video list may be partial** — the last run
+stopped before the end of the channel. `last_full_sync_at` is the raw column.
+
+**A playlist is not sortable.** `GET /playlists/{id}/videos` returns the
+uploader's order and does not take `sort_by`. A playlist has exactly one
+meaningful order, and offering a sort would let a caller destroy the only thing
+that makes it a playlist rather than a set.
+
+**A search across a large transcript corpus is not instant.** Requests time out
+at 30 seconds rather than holding a connection open indefinitely.
+
+## Configuration
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `PORT` | `3000` | |
+| `HOST` | `127.0.0.1` | |
+| `DB_URL` | — | Or the individual `DB_*` settings, exactly as the CLI reads them |
+| `TANGO_PROFILE` | — | Reads `DB_URL_<PROFILE>`, the CLI's `--profile` convention |
+| `RUST_LOG` | `tango_api=info` | |
+
+No `.env` of its own is needed: both tools walk up from the working directory
+for the project's, so one file configures both. Every setting can equally come
+from the real environment.

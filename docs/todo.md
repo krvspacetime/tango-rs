@@ -51,7 +51,7 @@ ISO components that would not fit in a second count are calendar ones
 than guessing. Fractions are truncated, not rounded.
 
 - `docs/initial_schema.sql` and the hand-applied scripts in `docs/migrations/`
-  have been replaced by versioned migrations in `src/migration/`, applied with
+  have been replaced by versioned migrations in `tango-core/src/migration/`, applied with
   `tango-rs migrate`.
 
 One residual difference is inherent to the sources: for the same video, yt-dlp's
@@ -280,7 +280,7 @@ in the project, and it is cheap.
 
 ### 16. ~~No migrations or schema versioning~~ — resolved
 
-Replaced by versioned migrations in `src/migration/`, applied with
+Replaced by versioned migrations in `tango-core/src/migration/`, applied with
 `tango-rs migrate` and recorded in `seaql_migrations`. `--status` reports what
 a database has and what it is missing; `--down` reverts. A database built by
 hand from the old SQL file is adopted rather than rejected.
