@@ -1,3 +1,13 @@
+[workspace]
+# tango-api is a member rather than a separate build. It is a read-only view
+# of the database this crate writes, and the two change together: a migration
+# that changes a function signature is a change to the CLI's call site and the
+# API's at the same time, and a workspace is what makes `cargo test
+# --workspace` cover both. It also gives them one Cargo.lock, so the sea-orm
+# versions cannot drift apart - which the dependency comment in
+# tango-api/Cargo.toml already argues for.
+members = ["tango-api"]
+
 [package]
 name = "tango-rs"
 version = "0.1.0"
