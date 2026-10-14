@@ -160,17 +160,24 @@ pub struct SearchCommand {
     /// one-based result page (default: 1).
     pub page: u32,
 
+    #[argh(option, long = "in")]
+    /// which text to match, comma separated: title, description, tags,
+    /// transcript. omitted, all four are searched. dropping transcript from
+    /// the list is how transcripts are excluded, since transcript hits are
+    /// real full-text and precise enough to survive --no-fuzzy.
+    pub search_in: Option<String>,
+
+    #[argh(switch)]
+    /// match the text literally instead of through the full-text index.
+    /// applies to whichever fields --in names, and returns nothing from the
+    /// fuzzy or transcript tiers. was --exact, which could only ever mean
+    /// "the title, literally" - one boolean cannot select both a field and a
+    /// way of matching.
+    pub substring: bool,
+
     #[argh(option)]
     /// restrict to one channel, by UC... id.
     pub channel: Option<String>,
-
-    #[argh(switch)]
-    /// literal substring match on the title, skipping full-text search.
-    pub exact: bool,
-
-    #[argh(option, default = "String::from(\"english\")")]
-    /// postgres text search configuration (default: english).
-    pub lang: String,
 
     #[argh(switch)]
     /// drop the fuzzy tier and return only full-text matches. the fuzzy tier
@@ -178,10 +185,9 @@ pub struct SearchCommand {
     /// answer instead.
     pub no_fuzzy: bool,
 
-    #[argh(switch)]
-    /// skip transcripts. on by default: transcript matches are real full-text
-    /// and are precise, so they are not affected by --no-fuzzy.
-    pub no_transcripts: bool,
+    #[argh(option, default = "String::from(\"english\")")]
+    /// postgres text search configuration (default: english).
+    pub lang: String,
 
     #[argh(switch)]
     /// print raw json instead of a readable summary.

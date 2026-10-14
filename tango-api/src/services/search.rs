@@ -1,11 +1,11 @@
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, Statement, Value};
 
 use crate::errors::ApiError;
 use crate::models::search::{ListSearchParams, SearchQuery, SearchResult};
 use crate::services::ServiceContext;
 
 pub const DEFAULT_SEARCH_PAGE_SIZE: u32 = 24;
-pub const DEFAULT_SEARCH_EXACT_ONLY: bool = false;
+pub const DEFAULT_SEARCH_SUBSTRING: bool = false;
 pub const DEFAULT_TEXT_CONFIG: &str = "english";
 
 pub struct SearchService<'a> {
@@ -39,6 +39,7 @@ impl<'a> SearchService<'a> {
     /// The `$n::int` casts are required, not decorative: Rust's `u32` arrives
     /// as PostgreSQL `bigint`, and function resolution will not narrow bigint
     /// to int implicitly, so without them the call fails to resolve at all.
+    /// The field list is the same problem in array form and needs `$4::text[]`.
     pub async fn list(&self, params: ListSearchParams) -> Result<SearchResponse, ApiError> {
         params.pagination.validate()?;
         let query = SearchQuery::parse(&params.q)?;
@@ -48,12 +49,28 @@ impl<'a> SearchService<'a> {
         let fetch = params.pagination.page_size() + 1;
 
         let sql = "SELECT * FROM public.search_content(\
-             $1, $2::int, $3::int, $4, $5, $6::regconfig, $7, $8)";
+             $1, $2::int, $3::int, $4::text[], $5, $6::regconfig, $7, $8)";
 
         // The count is a second call rather than a window function over the
         // page, because the page is only 24 rows and a count over those would
         // count the page, not the matches.
-        let count_sql = "SELECT public.search_content_count($1, $4, $5, $6::regconfig, $7, $8)";
+        let count_sql =
+            "SELECT public.search_content_count($1, $4::text[], $5, $6::regconfig, $7, $8)";
+
+        // A text array, bound as one. NULL means "every field", which is the
+        // database's default rather than a restatement of it here.
+        let fields = match &params.search_in {
+            Some(fields) => Value::Array(
+                sea_orm::sea_query::ArrayType::String,
+                Some(Box::new(
+                    fields
+                        .iter()
+                        .map(|f| Value::String(Some(f.clone())))
+                        .collect(),
+                )),
+            ),
+            None => Value::String(None),
+        };
 
         let page = self.ctx.db.query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -62,11 +79,11 @@ impl<'a> SearchService<'a> {
                 query.as_str().into(),
                 (params.pagination.page() as i64).into(),
                 (fetch as i64).into(),
-                params.exact_only.into(),
+                fields.clone(),
                 params.channel_id.clone().into(),
                 params.text_config.clone().into(),
                 params.include_fuzzy.into(),
-                params.include_transcripts.into(),
+                params.substring.into(),
             ],
         ));
 
@@ -79,11 +96,11 @@ impl<'a> SearchService<'a> {
                 query.as_str().into(),
                 (params.pagination.page() as i64).into(),
                 (fetch as i64).into(),
-                params.exact_only.into(),
+                fields,
                 params.channel_id.clone().into(),
                 params.text_config.clone().into(),
                 params.include_fuzzy.into(),
-                params.include_transcripts.into(),
+                params.substring.into(),
             ],
         ));
 

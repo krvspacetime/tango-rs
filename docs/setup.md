@@ -209,16 +209,19 @@ video_transcripts, videos, seaql_migrations
 Confirm the full-text-search columns and indexes exist:
 
 ```sql
-SELECT table_name, data_type
+SELECT table_name, column_name, data_type
 FROM information_schema.columns
-WHERE column_name = 'fts';
+WHERE data_type = 'tsvector'
+ORDER BY table_name, column_name;
 
 SELECT indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname;
 ```
 
-The first query must return rows for `videos` and `playlists` with data type
-`tsvector`. The second must include `videos_fts_idx` and `playlists_fts_idx` —
-the GIN indexes are what keep `fts @@ tsquery` fast.
+The first query must return one row per searchable field: `title_fts` and
+`description_fts` on `playlists` and `videos`, plus `tags_fts` on `videos`. One
+vector per field rather than a single mixed one, because a search chooses which
+fields it reads. The second must include a GIN index per column — they are what
+keep `title_fts @@ tsquery` fast.
 
 ### 3.5 Reverting
 
@@ -448,11 +451,11 @@ Look for these lines on stderr, in order:
 Then confirm the row and, importantly, that FTS is populated:
 
 ```sql
-SELECT id, title, left(fts::text, 60) AS fts FROM videos ORDER BY created_at DESC LIMIT 1;
+SELECT id, title, left(title_fts::text, 60) AS fts FROM videos ORDER BY created_at DESC LIMIT 1;
 
-SELECT id, title, ts_rank(fts, websearch_to_tsquery('never gonna')) AS rank
+SELECT id, title, ts_rank(title_fts, websearch_to_tsquery('never gonna')) AS rank
 FROM videos
-WHERE fts @@ websearch_to_tsquery('never gonna')
+WHERE title_fts @@ websearch_to_tsquery('never gonna')
 ORDER BY rank DESC;
 ```
 
@@ -519,15 +522,11 @@ With the corrected `--ies "youtube:tab,youtube"`, the ids that prompted this
 (`@KylesStreamDump` → `PLXfqJgR76_aM`) extract without difficulty. No
 validation or fallback logic is needed.
 
-### Nothing in the app can query FTS
+### (Resolved) Nothing in the app could query FTS
 
-The `fts` columns work correctly in PostgreSQL, but tango-rs has no search
-command and no code that references `fts` at all. Today, full-text search
-requires writing the `psql` query by hand. See
-[commands.md](commands.md#search) for the queries to use.
-
-This is the remaining blocker for an end-to-end "harvest a channel with FTS":
-harvesting and searching are both necessary, and only harvesting is built.
+`tango-rs search` now calls the same `search_content` the API does, and
+`--in` chooses which fields it reads. The per-field columns can still be
+queried by hand; see [commands.md](commands.md#search) for the queries.
 
 ### A full harvest is slow, not blocked
 

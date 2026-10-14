@@ -204,9 +204,9 @@ cargo run -- video "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 ```
 
 ```sql
-SELECT id, title, ts_rank(fts, websearch_to_tsquery('never gonna')) AS rank
+SELECT id, title, ts_rank(title_fts, websearch_to_tsquery('never gonna')) AS rank
 FROM videos
-WHERE fts @@ websearch_to_tsquery('never gonna')
+WHERE title_fts @@ websearch_to_tsquery('never gonna')
 ORDER BY rank DESC;
 ```
 
@@ -402,21 +402,29 @@ Works. Note that without `--collect-videos` no video records exist, so
 ### Search
 
 Searches everything harvested — videos, playlists, and transcripts — from the
-database. Full-text title hits rank above fuzzy title matches, which rank above
+database. Full-text hits rank above fuzzy title matches, which rank above
 transcript hits.
 
 ```powershell
 cargo run -- search "spider web"
 cargo run -- search "quantum computr" --no-fuzzy    # full-text only
+cargo run -- search "spider web" --in title,description
+cargo run -- search "web slingin" --substring --in description
 cargo run -- search "spider web" --channel UCHnyfMqiRRG1u-2MsSQLbXA
 cargo run -- search "spider web" --json
 ```
+
+`--in` chooses which text is searched — `title`, `description`, `tags`,
+`transcript`, all four by default — and `--substring` matches it literally
+instead of through the full-text index. A video whose title and description
+both match is one result, reporting the stronger field, so every hit carries a
+`matched_field`. The API takes the same two parameters: `?in=`, `?substring=true`.
 
 The fuzzy tier matches **whole words** within `pg_trgm.strict_word_similarity_threshold`
 (0.5), so a typo like `spder man` still finds Spider-Man while `podracing` no
 longer matches every video whose title contains the word "Podcast". `--no-fuzzy`
 is still worth it for a precise query. Details in
-[docs/commands.md](docs/commands.md#the-fuzzy-tier-matches-whole-words).
+[docs/commands.md](docs/commands.md#search).
 
 ## How it works
 
@@ -450,10 +458,13 @@ videos  1---1 video_transcript_documents   (reserved, unused)
 videos  1---* video_transcripts            (reserved, unused)
 ```
 
-`videos.fts` and `playlists.fts` are `GENERATED ALWAYS AS ... STORED`
-tsvectors over `title` (weight A) and `description` (weight B), so PostgreSQL
-keeps them current on every write and tango-rs never updates them directly.
-GIN indexes on both columns are created by the schema.
+`videos.title_fts`, `videos.description_fts`, `videos.tags_fts` and the two
+`playlists` equivalents are `GENERATED ALWAYS AS ... STORED` tsvectors, one per
+searchable field, so PostgreSQL keeps them current on every write and tango-rs
+never updates them directly. GIN indexes on each are created by the schema. One
+vector per field rather than a single weighted one because a search has to be
+able to say *which* field it should read — see
+[docs/commands.md](docs/commands.md#which-text-a-search-reads).
 
 Two caveats on data fidelity, both current behaviour rather than misconfiguration:
 

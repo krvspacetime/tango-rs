@@ -2,9 +2,10 @@ use chrono::{DateTime, Utc};
 use sea_orm::QueryResult;
 use serde::{Deserialize, Serialize};
 
+use crate::errors::ApiError;
 use crate::models::pagination::PaginationParams;
 use crate::services::search::{
-    DEFAULT_SEARCH_EXACT_ONLY, DEFAULT_SEARCH_PAGE_SIZE, DEFAULT_TEXT_CONFIG,
+    DEFAULT_SEARCH_PAGE_SIZE, DEFAULT_SEARCH_SUBSTRING, DEFAULT_TEXT_CONFIG,
 };
 
 #[derive(Deserialize)]
@@ -12,14 +13,29 @@ pub struct SearchParams {
     pub q: Option<String>,
     pub page: Option<u32>,
     pub page_size: Option<u32>,
-    pub exact_only: Option<bool>,
+    /// Which text may match: `title`, `description`, `tags`, `transcript`.
+    /// Comma separated. Omitted, all four are searched.
+    ///
+    /// `transcript` is in the list rather than a flag of its own because it is
+    /// the same question asked once: dropping it is how transcripts are left
+    /// out. Transcript hits are real full-text and precise, which is why
+    /// `no_fuzzy` does not remove them.
+    #[serde(rename = "in")]
+    pub search_in: Option<String>,
+    /// Match the text literally instead of through the full-text index.
+    /// Applies to whichever fields `in` names, and returns nothing from the
+    /// fuzzy or transcript tiers.
+    ///
+    /// Replaces `exact_only`, which selected a field (title) *and* a mode
+    /// (literal) in one boolean, and so could be neither widened into a field
+    /// list nor applied to anything but the title.
+    pub substring: Option<bool>,
     pub channel_id: Option<String>,
     /// Drop the fuzzy trigram tier. It matches whole words, so it forgives a
     /// typo; this asks for the exact answer instead. Transcript hits are *not*
     /// affected: they are real full-text, and asking for precision should not
     /// discard them.
     pub no_fuzzy: Option<bool>,
-    pub no_transcripts: Option<bool>,
     /// Advisory. The generated tsvector columns are fixed at `english`, so a
     /// different configuration cannot be honoured for transcripts and will not
     /// change their ranking.
@@ -31,30 +47,85 @@ pub struct ListSearchParams {
     #[serde(flatten)]
     pub pagination: PaginationParams,
     pub q: String,
-    pub exact_only: bool,
+    /// Canonical field names, or `None` for every field.
+    pub search_in: Option<Vec<String>>,
+    pub substring: bool,
     pub channel_id: Option<String>,
     pub include_fuzzy: bool,
-    pub include_transcripts: bool,
     pub text_config: String,
 }
 
-impl From<SearchParams> for ListSearchParams {
-    fn from(p: SearchParams) -> Self {
-        Self {
+impl SearchParams {
+    /// Validated, defaulted parameters. Fallsible because `in` is a list the
+    /// caller can get wrong, and a wrong field name has to be a 400 rather
+    /// than a search over a different set of text than the one asked for.
+    pub fn into_list(self) -> Result<ListSearchParams, crate::errors::ApiError> {
+        Ok(ListSearchParams {
             pagination: PaginationParams {
-                page: p.page.unwrap_or(1),
-                page_size: p.page_size.unwrap_or(DEFAULT_SEARCH_PAGE_SIZE),
+                page: self.page.unwrap_or(1),
+                page_size: self.page_size.unwrap_or(DEFAULT_SEARCH_PAGE_SIZE),
             },
-            q: p.q.unwrap_or_default(),
-            exact_only: p.exact_only.unwrap_or(DEFAULT_SEARCH_EXACT_ONLY),
-            channel_id: p.channel_id,
-            include_fuzzy: !p.no_fuzzy.unwrap_or(false),
-            include_transcripts: !p.no_transcripts.unwrap_or(false),
-            text_config: p
+            q: self.q.unwrap_or_default(),
+            search_in: parse_search_fields(self.search_in.as_deref())?,
+            substring: self.substring.unwrap_or(DEFAULT_SEARCH_SUBSTRING),
+            channel_id: self.channel_id,
+            include_fuzzy: !self.no_fuzzy.unwrap_or(false),
+            text_config: self
                 .text_config
                 .unwrap_or_else(|| DEFAULT_TEXT_CONFIG.to_string()),
+        })
+    }
+}
+
+/// Every field a search can be pointed at.
+pub const SEARCH_FIELDS: [&str; 4] = ["title", "description", "tags", "transcript"];
+
+/// Parses `in` into the canonical field list the database takes.
+///
+/// Aliases resolve to the canonical name, so the database never has to know
+/// that `desc` and `descriptions` both mean `description`.
+///
+/// An unknown field is a 400. Silently dropping it would narrow the search,
+/// and a narrowed search that finds nothing looks exactly like a query with no
+/// matches - indistinguishable from the truth.
+pub fn parse_search_fields(raw: Option<&str>) -> Result<Option<Vec<String>>, ApiError> {
+    let Some(raw) = raw else {
+        // `None` rather than the full list, so the database default is the one
+        // definition of an unqualified search and a client cannot drift from
+        // it by restating it.
+        return Ok(None);
+    };
+
+    let mut fields: Vec<String> = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim().to_lowercase();
+        if part.is_empty() {
+            continue;
+        }
+        let canonical = match part.as_str() {
+            "title" | "titles" => "title",
+            "description" | "desc" | "descriptions" => "description",
+            "tags" | "tag" => "tags",
+            "transcript" | "transcripts" => "transcript",
+            other => {
+                return Err(ApiError::BadRequest(format!(
+                    "unknown search field {other:?}. Expected a comma-separated list of: {}",
+                    SEARCH_FIELDS.join(", ")
+                )));
+            }
+        };
+        if !fields.iter().any(|f| f == canonical) {
+            fields.push(canonical.to_string());
         }
     }
+
+    if fields.is_empty() {
+        return Err(ApiError::BadRequest(format!(
+            "in named no fields. Expected a comma-separated list of: {}",
+            SEARCH_FIELDS.join(", ")
+        )));
+    }
+    Ok(Some(fields))
 }
 
 /// A row from `search_content`.
@@ -75,10 +146,14 @@ pub struct SearchResult {
     /// `video`, `playlist` or `transcript`.
     pub source: String,
     pub score: f32,
-    /// 2 = title/description full text, 1 = fuzzy title, 0 = transcript.
+    /// 2 = full-text hit, 1 = fuzzy title, 0 = transcript hit.
     pub match_tier: i32,
-    /// `fts`, `fuzzy`, `substring` or `transcript`.
+    /// The mode that matched: `fts`, `fuzzy`, `substring` or `transcript`.
     pub matched_by: String,
+    /// Which field it matched in: `title`, `description`, `tags` or
+    /// `transcript`. Null only for a fuzzy hit, which only ever looks at
+    /// titles and would otherwise repeat `matched_by`.
+    pub matched_field: Option<String>,
     pub snippet: String,
     /// Offset of the best matching transcript cue; null for anything that is
     /// not a transcript. Present for a multi-word query even when no single cue
@@ -112,6 +187,7 @@ impl SearchResult {
             score: row.try_get("", "score")?,
             match_tier: row.try_get("", "match_tier")?,
             matched_by: row.try_get("", "matched_by")?,
+            matched_field: row.try_get("", "matched_field")?,
             snippet: row.try_get("", "snippet")?,
             url,
             start_ms,

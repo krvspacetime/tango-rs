@@ -558,10 +558,10 @@ cargo run -- search "spider web"
 ```
 
 ```
-[fts]   0.993  video     Is spider web really stronger than steel?
+[        fts:title]  0.993  video     Is spider web really stronger than steel?
                  »spider« »web« really stronger than steel
                  2026-08-02  wt4p2oalmRY
-[transcript] 0.178  transcript  Heating A Ball Just By Squeezing It
+[ transcript:transcript]  0.178  transcript  Heating A Ball Just By Squeezing It
                  circle. This is because Io, Europa, and Ganymede are all in
                  »orbital« »resonance«. Each time Ganymede completes one
                  at 00:07  https://www.youtube.com/watch?v=hPoJWjJ9Ao8&t=7s
@@ -569,13 +569,18 @@ cargo run -- search "spider web"
 2 result(s)
 ```
 
+The bracket is `matched_by:matched_field` — the mode and the field it matched
+in — because `fts` on its own no longer says whether the term was in the title,
+the description or the tags.
+
 | Option | Default | Notes |
 | --- | --- | --- |
 | `<query>` | — | Supports `"quoted phrases"`, `OR`, and `-negation` |
 | `--limit` | `20` | Results per page |
 | `--page` | `1` | One-based |
+| `--in <fields>` | all four | Comma separated: `title`, `description`, `tags`, `transcript` |
+| `--substring` | off | Literal matching over `--in`, skipping full-text search |
 | `--channel` | — | Restrict to one channel, by `UC…` id |
-| `--exact` | off | Literal substring on the title, skipping full-text search |
 | `--lang` | `english` | PostgreSQL text search configuration |
 | `--no-fuzzy` | off | Full-text only; drops the trigram tier |
 | `--id <video_id>` | — | Repeatable. Only these videos |
@@ -584,8 +589,35 @@ cargo run -- search "spider web"
 | `--exclude <phrase>` | — | Repeatable. Title does not contain this |
 | `--min-duration <s>` | — | At least this many seconds long |
 | `--max-duration <s>` | — | At most this many seconds long |
-| `--no-transcripts` | off | Skip transcripts |
 | `--json` | off | Machine-readable output |
+
+### Which text a search reads
+
+`--in` chooses it, and both defaults to all four fields:
+
+```powershell
+# Title and description only. The usual "not transcripts" spelling.
+cargo run -- search "spider web" --in title,description
+
+# Tags, which nothing else can reach.
+cargo run -- search "nintendo" --in tags
+
+# A literal phrase in the description, rather than a stemmed search.
+cargo run -- search "web slingin" --substring --in description
+```
+
+`desc`, `tag` and `transcripts` are accepted spellings, and a repeated field is
+collapsed. An unknown field is **refused**, not ignored: a misspelled field that
+quietly narrowed the search would be indistinguishable from a query that
+matched nothing.
+
+Transcripts are in the list rather than behind a flag because it is the same
+question asked once. `--no-fuzzy` still does not drop them — they are real
+full-text and precise — so excluding them means naming the fields you want.
+
+The API takes the same two parameters, spelled the same way:
+`?in=title,description` and `?substring=true`. A bad field is a `400`, not a
+narrower result set.
 
 ### Three tiers
 
@@ -594,12 +626,21 @@ Results come back in tiers, strongest first, and paging is by
 order is defined in exactly one place; `search_content_count` counts the same
 function, so a total and a page cannot disagree.
 
-| `match_tier` | `matched_by` | How it matched |
-| --- | --- | --- |
-| 2 | `fts` | `ts_rank` over the generated `fts` column (title weight A, description B) |
-| 2 | `substring` | `--exact` literal title match |
-| 1 | `fuzzy` | `strict_word_similarity` over the trigram-indexed title, whole words only |
-| 0 | `transcript` | `ts_rank` over the transcript document's generated `tsv` |
+Within the full-text tier the **strongest matching field wins**, so a video is
+one result rather than one per field, and `matched_field` says where the term
+was found. A title match always outranks a description match, which outranks a
+tags match — a claim you can state in one sentence, and a change from the
+weighted `ts_rank` this replaced, where a description with four matches could
+outrank a title with one.
+
+| `match_tier` | `matched_by` | `matched_field` | How it matched |
+| --- | --- | --- | --- |
+| 2 | `fts` | `title` | `ts_rank` over the title's `title_fts` column |
+| 2 | `fts` | `description` | `ts_rank` over `description_fts` |
+| 2 | `fts` | `tags` | `ts_rank` over `tags_fts` |
+| 2 | `substring` | `title` / `description` / `tags` | `--substring` literal match over `--in` |
+| 1 | `fuzzy` | `title` | `strict_word_similarity` over the trigram-indexed title |
+| 0 | `transcript` | `transcript` | `ts_rank` over the transcript document's generated `tsv` |
 
 Transcripts get their own tier rather than a lower `score` because they are
 weaker evidence of a *different kind*. A title match says the video is **about**
@@ -607,15 +648,17 @@ X; a transcript match says X was **said** somewhere in ninety minutes, which
 might be an aside. Merging them onto one numeric scale would let a lucky phrase
 in a long transcript outrank a precise title match.
 
-A video whose own title matched is not also returned as a transcript hit — the
-same suppression the fuzzy branches use — so the same video never appears twice.
+A video whose own metadata matched is not also returned as a transcript hit — the
+same suppression the fuzzy branch uses — so the same video never appears twice,
+whichever fields are in `--in`.
 
 ### `--no-fuzzy` does not drop transcripts
 
-They are separate parameters, on purpose. Fuzzy matching is trigram similarity
-over whole words in a title and tolerates typos; transcript matching is real
-full-text and is exact. `--no-fuzzy` asks for precision, and throwing the precise
-tier away with the tolerant one would not be that.
+Fuzzy matching is trigram similarity over whole words in a title and tolerates
+typos; transcript matching is real full-text and is exact. `--no-fuzzy` asks for
+precision, and throwing the precise tier away with the tolerant one would not be
+that. Excluding transcripts is `in=title,description,tags` — or any list without
+`transcript` in it.
 
 ### Transcript hits carry a position
 
@@ -655,7 +698,7 @@ configuration, so `--lang` cannot be honoured for transcripts.
 The original sorted all four branches by a single `rank`, but `ts_rank` lands
 around 0.03–0.15 for a typical single-term query while `similarity` was
 thresholded at 0.3 — so fuzzy matches sorted *above* genuine full-text ones
-almost every time, which is the opposite of what the `NOT (fts @@ ...)` guards
+almost every time, which is the opposite of what the `NOT (... @@ ...)` guards
 were clearly there to achieve. The column is `score`, not `rank`, because
 PostgreSQL parses `rank` in a `UNION`'s `ORDER BY` as the window function and
 rejects it.
@@ -1096,17 +1139,22 @@ cargo run -- channel "https://www.youtube.com/@example" --limit 20 --output chan
 cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 10
 ```
 
-**Search what you harvested** — there is no command, so use `psql`:
+**Search what you harvested** — the search command is the better tool, but the
+per-field columns are there to query directly. There is one vector per
+searchable field, so pick the one you mean:
 
 ```powershell
 psql "postgresql://tango@localhost:5432/tango" -c @"
-SELECT id, title, ts_rank(fts, websearch_to_tsquery('english', 'YOUR QUERY')) AS rank
+SELECT id, title, ts_rank(title_fts, websearch_to_tsquery('english', 'YOUR QUERY')) AS rank
 FROM videos
-WHERE fts @@ websearch_to_tsquery('english', 'YOUR QUERY')
+WHERE title_fts @@ websearch_to_tsquery('english', 'YOUR QUERY')
 ORDER BY rank DESC
 LIMIT 20;
 "@
 ```
+
+The single weighted `fts` column is gone as of migration `0018`; there is no
+column that mixes the fields together any more.
 
 **Larger harvests:** raise `--limit`, but expect roughly 10-15 seconds per video
 and plan for it. Extraction is strictly sequential, and each video is a separate

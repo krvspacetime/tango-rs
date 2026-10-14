@@ -29,7 +29,7 @@ async fn search(
 ) -> Result<Json<SearchResponse>, ApiError> {
     let results = ServiceContext::new(state.pool.clone())
         .search()
-        .list(params.into())
+        .list(params.into_list()?)
         .await?;
     tracing::info!("search returned {} results", results.results.len());
     Ok(Json(results))

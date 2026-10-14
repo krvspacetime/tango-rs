@@ -140,11 +140,15 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
         text: cmd.query.clone(),
         page: cmd.page,
         page_size: cmd.limit,
-        exact_only: cmd.exact,
+        search_in: cmd
+            .search_in
+            .as_deref()
+            .map(|raw| crate::search::parse_search_fields(Some(raw)))
+            .transpose()?,
+        substring: cmd.substring,
         channel_id: cmd.channel.clone(),
         text_config: cmd.lang.clone(),
         include_fuzzy: !cmd.no_fuzzy,
-        include_transcripts: !cmd.no_transcripts,
     };
     let hits = crate::search::search(&db, &query).await?;
 
@@ -169,6 +173,7 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
                     "score": hit.score,
                     "match_tier": hit.match_tier,
                     "matched_by": hit.matched_by,
+                    "matched_field": hit.matched_field,
                     "snippet": hit.snippet,
                     "reference": hit.reference(),
                     "start_ms": hit.start_ms,
@@ -180,9 +185,17 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
     }
 
     for hit in &hits {
+        // The field is in the same bracket as the mode, because the pair is
+        // what says *why* this row is here: `fts` alone no longer says whether
+        // the term was in the title, the description or the tags, and a
+        // description hit headlines the description rather than the title.
+        let how = match &hit.matched_field {
+            Some(field) => format!("{}:{}", hit.matched_by, field),
+            None => hit.matched_by.clone(),
+        };
         println!(
-            "[{}]  {:>6}  {:<8}  {}",
-            hit.matched_by,
+            "[{:>16}]  {:>6}  {:<8}  {}",
+            how,
             format!("{:.3}", hit.score),
             hit.source,
             hit.title

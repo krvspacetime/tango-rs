@@ -22,12 +22,17 @@ pub struct SearchHit {
     /// `video` or `playlist`.
     pub source: String,
     pub score: f32,
-    /// 2 for a title/description full-text hit, 1 for a fuzzy title match, 0
-    /// for a transcript hit. Separate tiers rather than one numeric scale,
+    /// 2 for a title/description/tags full-text hit, 1 for a fuzzy title match,
+    /// 0 for a transcript hit. Separate tiers rather than one numeric scale,
     /// because a title match and a transcript hit are different kinds of
     /// evidence - see migration 0011.
     pub match_tier: i32,
+    /// The mode that matched: `fts`, `fuzzy`, `substring` or `transcript`.
     pub matched_by: String,
+    /// Which field it matched in: `title`, `description`, `tags` or
+    /// `transcript`. Null only for a fuzzy hit, which only ever looks at
+    /// titles and would otherwise be redundant with `matched_by`.
+    pub matched_field: Option<String>,
     pub snippet: String,
     /// Position of the best matching transcript cue, in milliseconds. `None`
     /// for everything that is not a transcript.
@@ -43,7 +48,11 @@ pub struct SearchQuery {
     pub text: String,
     pub page: u32,
     pub page_size: u32,
-    pub exact_only: bool,
+    /// Which text may match. `None` means every field, which is what the
+    /// database does with a NULL list.
+    pub search_in: Option<Vec<String>>,
+    /// Literal matching over `search_in`, rather than the text index.
+    pub substring: bool,
     pub channel_id: Option<String>,
     /// Postgres text search configuration, e.g. `english`, `spanish`, `simple`.
     pub text_config: String,
@@ -51,23 +60,68 @@ pub struct SearchQuery {
     /// whole words, so it forgives a typo without matching a fragment of an
     /// unrelated one, and a well-formed query may still want it off.
     pub include_fuzzy: bool,
-    /// Include transcript full-text hits.
-    ///
-    /// Separate from `include_fuzzy` on purpose: transcripts are matched with
-    /// real full-text and are precise, so asking for less fuzzy matching
-    /// should not throw them away with the noisy tier.
-    pub include_transcripts: bool,
+}
+
+/// Every field a search can be pointed at, in the order the help lists them.
+pub const SEARCH_FIELDS: [&str; 4] = ["title", "description", "tags", "transcript"];
+
+/// Parses `--in` into the list the database takes.
+///
+/// A comma-separated list rather than a repeated flag, so it reads the same in
+/// a shell as in a URL. Aliases exist because `desc` is what people type and
+/// `transcripts` is the plural the rest of the CLI uses; the database is given
+/// the canonical name, so it never has to know either.
+///
+/// An unknown field is refused rather than ignored. A field this search does
+/// not understand is a typo, and a typo that silently narrows the result set
+/// looks exactly like a query with no matches - which is the same failure the
+/// fuzzy tier had, where a misspelled parameter quietly changed what was
+/// searched.
+pub fn parse_search_fields(raw: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let Some(raw) = raw else {
+        return Ok(SEARCH_FIELDS.iter().map(|f| f.to_string()).collect());
+    };
+
+    let mut fields: Vec<String> = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim().to_lowercase();
+        if part.is_empty() {
+            continue;
+        }
+        let canonical = match part.as_str() {
+            "title" | "titles" => "title",
+            "description" | "desc" | "descriptions" => "description",
+            "tags" | "tag" => "tags",
+            "transcript" | "transcripts" => "transcript",
+            other => anyhow::bail!(
+                "unknown search field {other:?}. Expected a comma-separated list of: {}",
+                SEARCH_FIELDS.join(", ")
+            ),
+        };
+        if !fields.iter().any(|f| f == canonical) {
+            fields.push(canonical.to_string());
+        }
+    }
+
+    if fields.is_empty() {
+        anyhow::bail!(
+            "--in named no fields. Expected a comma-separated list of: {}",
+            SEARCH_FIELDS.join(", ")
+        );
+    }
+    Ok(fields)
 }
 
 /// Deliberately not built with the query builder: the search is a call to
 /// `search_content`, and hand-rolling it in SeaQuery would only obscure what
 /// SQL actually runs. Values are still bound, never interpolated.
 ///
-/// The `::int` casts are required. Rust's `u32` arrives as PostgreSQL `bigint`,
-/// and function resolution will not narrow bigint to int implicitly, so the
-/// call fails to resolve without them.
-const CALL: &str =
-    "SELECT * FROM public.search_content($1, $2::int, $3::int, $4, $5, $6::regconfig, $7, $8)";
+/// The `::int` and `::text[]` casts are required. Rust's `u32` arrives as
+/// PostgreSQL `bigint`, and function resolution will not narrow bigint to int
+/// implicitly, so the call fails to resolve without them - and the same applies
+/// to a `Vec<String>` arriving as an unknown-type array.
+const CALL: &str = "SELECT * FROM public.search_content(\
+     $1, $2::int, $3::int, $4::text[], $5, $6::regconfig, $7, $8)";
 
 pub async fn search(db: &DatabaseConnection, q: &SearchQuery) -> anyhow::Result<Vec<SearchHit>> {
     let statement = Statement::from_sql_and_values(
@@ -77,11 +131,11 @@ pub async fn search(db: &DatabaseConnection, q: &SearchQuery) -> anyhow::Result<
             q.text.clone().into(),
             q.page.max(1).into(),
             q.page_size.max(1).into(),
-            q.exact_only.into(),
+            search_fields_value(q.search_in.as_deref()),
             q.channel_id.clone().into(),
             q.text_config.clone().into(),
             q.include_fuzzy.into(),
-            q.include_transcripts.into(),
+            q.substring.into(),
         ],
     );
 
@@ -91,6 +145,30 @@ pub async fn search(db: &DatabaseConnection, q: &SearchQuery) -> anyhow::Result<
         .map_err(|e| anyhow::anyhow!("search failed: {e}"))?;
 
     rows.iter().map(to_hit).collect()
+}
+
+/// The field list as a bound value, or SQL NULL for "every field".
+///
+/// NULL rather than an explicit four-element list so the database's default is
+/// the single definition of what an unqualified search covers, and a caller
+/// that passes nothing cannot drift from it.
+///
+/// Built by hand rather than through `Value::from`, which has no array
+/// conversion for strings. The `$4::text[]` cast in the call is what makes
+/// function resolution work; an untyped array parameter would not resolve.
+fn search_fields_value(fields: Option<&[String]>) -> sea_orm::Value {
+    match fields {
+        Some(fields) => sea_orm::Value::Array(
+            sea_orm::sea_query::ArrayType::String,
+            Some(Box::new(
+                fields
+                    .iter()
+                    .map(|f| sea_orm::Value::String(Some(f.clone())))
+                    .collect(),
+            )),
+        ),
+        None => sea_orm::Value::String(None),
+    }
 }
 
 fn to_hit(row: &QueryResult) -> anyhow::Result<SearchHit> {
@@ -110,6 +188,7 @@ fn to_hit(row: &QueryResult) -> anyhow::Result<SearchHit> {
         score: row.try_get("", "score")?,
         match_tier: row.try_get("", "match_tier")?,
         matched_by: row.try_get("", "matched_by")?,
+        matched_field: row.try_get("", "matched_field")?,
         snippet: row.try_get("", "snippet")?,
         start_ms: row.try_get("", "start_ms")?,
     })
@@ -152,6 +231,7 @@ mod tests {
             score: 0.5,
             match_tier: 1,
             matched_by: "fts".into(),
+            matched_field: Some("title".into()),
             snippet: String::new(),
             start_ms: None,
         }
@@ -204,5 +284,75 @@ mod tests {
         let mut transcript = hit("transcript");
         transcript.start_ms = Some(94_160);
         assert!(transcript.reference().ends_with("&t=94s"));
+    }
+
+    // --- the field list ---
+
+    #[test]
+    fn no_list_means_every_field() {
+        // The database holds the definition of an unqualified search, so this
+        // is only about the explicit spelling. The two must agree; if a field
+        // is ever added, both lists grow together or the default quietly stops
+        // covering it.
+        assert_eq!(parse_search_fields(None).unwrap(), SEARCH_FIELDS.to_vec());
+    }
+
+    #[test]
+    fn a_list_is_split_and_trimmed() {
+        assert_eq!(
+            parse_search_fields(Some(" title , description ")).unwrap(),
+            vec!["title", "description"]
+        );
+    }
+
+    #[test]
+    fn aliases_resolve_to_the_canonical_name() {
+        // `desc` is what people type and `transcripts` is the plural the rest
+        // of the CLI uses. The database only ever sees the canonical name, so
+        // it does not have to know either spelling.
+        assert_eq!(
+            parse_search_fields(Some("titles,desc,tag,transcripts")).unwrap(),
+            vec!["title", "description", "tags", "transcript"]
+        );
+    }
+
+    #[test]
+    fn a_repeated_field_is_collapsed() {
+        assert_eq!(
+            parse_search_fields(Some("title,title,tags")).unwrap(),
+            vec!["title", "tags"]
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_is_refused_rather_than_ignored() {
+        // A misspelled field that narrowed the search would look exactly like
+        // a query with no matches, which is indistinguishable from the truth.
+        let err = parse_search_fields(Some("title,descriptionsss")).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("descriptionsss"), "{message}");
+        assert!(
+            message.contains("title, description, tags, transcript"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_empty_list_is_refused() {
+        // It would otherwise reach the database as "match nothing" and return
+        // zero results, which reads as "nothing matched" rather than "nothing
+        // was asked for".
+        assert!(parse_search_fields(Some(" , ")).is_err());
+        assert!(parse_search_fields(Some("")).is_err());
+    }
+
+    #[test]
+    fn an_unqualified_search_binds_null_rather_than_the_full_list() {
+        // NULL, so the database default is the one definition of "everything"
+        // and a caller that passes nothing cannot drift from it.
+        assert!(matches!(
+            search_fields_value(None),
+            sea_orm::Value::String(None)
+        ));
     }
 }
