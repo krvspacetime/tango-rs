@@ -1,30 +1,15 @@
-mod app;
-mod app_v3;
-mod cancel;
-mod categorize;
+mod bootstrap;
 mod cli;
-mod config;
-mod constants;
-mod doctor;
-mod duration;
-mod entities;
-mod filter;
-mod migration;
-mod models;
-mod search;
-mod services;
-mod status;
-mod transcript;
-mod transcript_filter;
 
-use crate::app::App;
-use crate::app_v3::V3App;
 use crate::cli::YoutubeBackendType;
-use crate::config::AppConfig;
-use crate::models::events::Event;
-use crate::services::db::DbService;
-use crate::services::youtube::v3::YoutubeV3Client;
-use crate::services::youtube::ytdlp::YtdlpBackend;
+use tango_core::app::App;
+use tango_core::app_v3::V3App;
+use tango_core::config::AppConfig;
+use tango_core::migration;
+use tango_core::models::events::Event;
+use tango_core::services::db::DbService;
+use tango_core::services::youtube::v3::YoutubeV3Client;
+use tango_core::services::youtube::ytdlp::YtdlpBackend;
 
 /// Applies or inspects schema migrations.
 ///
@@ -107,7 +92,7 @@ async fn run_categorize(
     timeout: Option<std::time::Duration>,
 ) -> anyhow::Result<()> {
     let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
-    let categorizer = crate::categorize::Categorizer::new(
+    let categorizer = tango_core::categorize::Categorizer::new(
         std::sync::Arc::new(DbService::new(db)),
         config.yt_dlp().to_path_buf(),
         timeout,
@@ -136,21 +121,28 @@ async fn run_categorize(
 /// Runs a search and prints the results.
 async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Result<()> {
     let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
-    let query = crate::search::SearchQuery {
-        text: cmd.query.clone(),
+    let query = tango_core::search::SearchQuery {
+        // The same rule the API applies, and for the same reason: two
+        // characters parse to a tsquery that matches most of a corpus, and an
+        // unbalanced quote survives the first of the two calls the transcript
+        // branch makes and fails the second. The CLI used to hand both
+        // straight to PostgreSQL and report whatever came back.
+        text: tango_core::search::validate_query(&cmd.query)?,
         page: cmd.page,
         page_size: cmd.limit,
         search_in: cmd
             .search_in
             .as_deref()
-            .map(|raw| crate::search::parse_search_fields(Some(raw)))
+            .map(|raw| tango_core::search::parse_search_fields(Some(raw)))
             .transpose()?,
         substring: cmd.substring,
         channel_id: cmd.channel.clone(),
-        text_config: cmd.lang.clone(),
+        text_config: cmd
+            .lang
+            .unwrap_or_else(|| tango_core::search::DEFAULT_TEXT_CONFIG.to_string()),
         include_fuzzy: !cmd.no_fuzzy,
     };
-    let hits = crate::search::search(&db, &query).await?;
+    let hits = tango_core::search::search(&db, &query).await?;
 
     if hits.is_empty() {
         eprintln!("no results for {:?}", cmd.query);
@@ -239,20 +231,22 @@ async fn run_transcript(
     let channel = match cmd.channel.as_deref() {
         None => None,
         Some(input) => {
-            let selector = crate::services::youtube::v3::selector::parse_channel_selector(input)
+            let selector = tango_core::services::youtube::v3::selector::parse_channel_selector(input)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
                         "could not read a channel id or handle from {input:?}. Expected a                          UC... id, an @handle, or a channel URL."
                     )
                 })?;
             Some(match selector {
-                crate::services::youtube::v3::selector::ChannelSelector::Handle(handle) => handle,
-                crate::services::youtube::v3::selector::ChannelSelector::Id(id) => id,
+                tango_core::services::youtube::v3::selector::ChannelSelector::Handle(handle) => {
+                    handle
+                }
+                tango_core::services::youtube::v3::selector::ChannelSelector::Id(id) => id,
             })
         }
     };
 
-    let filter = crate::transcript_filter::TranscriptFilter::new(
+    let filter = tango_core::transcript_filter::TranscriptFilter::new(
         channel.as_deref(),
         &cmd.id,
         &cmd.tab,
@@ -269,17 +263,17 @@ async fn run_transcript(
         eprintln!("[transcript] filter: {filter}");
     }
 
-    let source_policy: crate::services::youtube::subtitle_policy::SubtitleSourcePolicy = cmd
+    let source_policy: tango_core::services::youtube::subtitle_policy::SubtitleSourcePolicy = cmd
         .source
         .parse()
         .map_err(|e: String| anyhow::anyhow!("--source: {e}"))?;
-    let language_match: crate::services::youtube::subtitle_policy::LanguageMatch = cmd
+    let language_match: tango_core::services::youtube::subtitle_policy::LanguageMatch = cmd
         .match_mode
         .parse()
         .map_err(|e: String| anyhow::anyhow!("--match-mode: {e}"))?;
 
     let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
-    let runner = crate::transcript::runner::TranscriptRunner::new(
+    let runner = tango_core::transcript::runner::TranscriptRunner::new(
         std::sync::Arc::new(DbService::new(db)),
         config.yt_dlp().to_path_buf(),
         timeout,
@@ -288,7 +282,7 @@ async fn run_transcript(
     let report = runner
         .run(
             &filter,
-            &crate::transcript::runner::TranscriptOptions {
+            &tango_core::transcript::runner::TranscriptOptions {
                 limit: cmd.limit,
                 languages: cmd.lang,
                 source_policy,
@@ -312,7 +306,7 @@ async fn run_transcript(
 /// to answer it was SQL.
 async fn run_status(config: &AppConfig, cmd: cli::StatusCommand) -> anyhow::Result<()> {
     let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
-    let reader = crate::status::StatusReader::new(std::sync::Arc::new(DbService::new(db)));
+    let reader = tango_core::status::StatusReader::new(std::sync::Arc::new(DbService::new(db)));
     reader.read(cmd.channel.as_deref()).await?;
     Ok(())
 }
@@ -323,7 +317,7 @@ async fn run_status(config: &AppConfig, cmd: cli::StatusCommand) -> anyhow::Resu
 /// job. A missing API key is a warning, not a failure: the yt-dlp backend does
 /// not need one.
 async fn run_doctor(config: &AppConfig) -> anyhow::Result<()> {
-    let report = crate::doctor::run(config).await;
+    let report = tango_core::doctor::run(config).await;
     println!("{report}");
 
     if report.has_failure() {
@@ -343,9 +337,16 @@ async fn main() -> anyhow::Result<()> {
     // Ctrl+C asks a harvest to stop; it does not kill it. Installed before any
     // work so a long listing is interruptible too, and the listener lives for
     // the life of the process.
-    crate::cancel::install();
+    tango_core::cancel::install();
 
-    // 2. Load configuration
+    // 2. Bootstrap runs before configuration, because it may be the thing that
+    //    creates it. Every other subcommand assumes a readable config and
+    //    fails with a sentence about DB_URL if there is none.
+    if let cli::Subcommand::Bootstrap(_) = args.subcommand {
+        return bootstrap::run(args.profile.as_deref()).await;
+    }
+
+    // 3. Load configuration
     let config = AppConfig::load(args.profile.as_deref())?;
     // `None` means "use the default", so the 120s lives in exactly one place.
     let timeout: Option<std::time::Duration> = args
@@ -360,9 +361,10 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("[profile] {name}");
     }
 
-    // 3. Migrations and categorization do not go through the harvest
+    // 4. Migrations and categorization do not go through the harvest
     //    dispatcher: migrate needs only a database, categorize only yt-dlp.
     let event = match args.subcommand {
+        cli::Subcommand::Bootstrap(_) => unreachable!("handled before configuration"),
         cli::Subcommand::Migrate(cmd) => return run_migrate(&config, cmd).await,
         cli::Subcommand::Categorize(cmd) => return run_categorize(&config, cmd, timeout).await,
         cli::Subcommand::Search(cmd) => return run_search(&config, cmd).await,
@@ -394,12 +396,12 @@ async fn main() -> anyhow::Result<()> {
             // The queue is drained, so the videos harvested before the Ctrl+C
             // are committed. What did not run did not run, and a scripted
             // harvest must be able to see that.
-            if crate::cancel::is_cancelled() {
+            if tango_core::cancel::is_cancelled() {
                 eprintln!(
                     "[summary] stopped by Ctrl+C. Harvested rows are committed; re-run the same \
                      command to continue."
                 );
-                std::process::exit(crate::cancel::EXIT_CODE_INTERRUPTED);
+                std::process::exit(tango_core::cancel::EXIT_CODE_INTERRUPTED);
             }
         }
     }

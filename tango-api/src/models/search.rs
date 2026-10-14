@@ -1,5 +1,4 @@
 use chrono::{DateTime, Utc};
-use sea_orm::QueryResult;
 use serde::{Deserialize, Serialize};
 
 use crate::errors::ApiError;
@@ -77,55 +76,22 @@ impl SearchParams {
     }
 }
 
-/// Every field a search can be pointed at.
-pub const SEARCH_FIELDS: [&str; 4] = ["title", "description", "tags", "transcript"];
-
 /// Parses `in` into the canonical field list the database takes.
 ///
-/// Aliases resolve to the canonical name, so the database never has to know
-/// that `desc` and `descriptions` both mean `description`.
+/// Delegates to the library, which is where the rule lives: the CLI's `--in`
+/// and this `?in=` must accept and reject exactly the same things, and the
+/// error text is what a caller pastes into a bug report.
 ///
-/// An unknown field is a 400. Silently dropping it would narrow the search,
-/// and a narrowed search that finds nothing looks exactly like a query with no
-/// matches - indistinguishable from the truth.
+/// `None` rather than the full list when `in` is absent, so the database
+/// default is the one definition of an unqualified search and a client cannot
+/// drift from it by restating it.
 pub fn parse_search_fields(raw: Option<&str>) -> Result<Option<Vec<String>>, ApiError> {
-    let Some(raw) = raw else {
-        // `None` rather than the full list, so the database default is the one
-        // definition of an unqualified search and a client cannot drift from
-        // it by restating it.
-        return Ok(None);
-    };
-
-    let mut fields: Vec<String> = Vec::new();
-    for part in raw.split(',') {
-        let part = part.trim().to_lowercase();
-        if part.is_empty() {
-            continue;
-        }
-        let canonical = match part.as_str() {
-            "title" | "titles" => "title",
-            "description" | "desc" | "descriptions" => "description",
-            "tags" | "tag" => "tags",
-            "transcript" | "transcripts" => "transcript",
-            other => {
-                return Err(ApiError::BadRequest(format!(
-                    "unknown search field {other:?}. Expected a comma-separated list of: {}",
-                    SEARCH_FIELDS.join(", ")
-                )));
-            }
-        };
-        if !fields.iter().any(|f| f == canonical) {
-            fields.push(canonical.to_string());
-        }
+    match raw {
+        None => Ok(None),
+        Some(raw) => tango_core::search::parse_search_fields(Some(raw))
+            .map(Some)
+            .map_err(|e| ApiError::BadRequest(e.to_string())),
     }
-
-    if fields.is_empty() {
-        return Err(ApiError::BadRequest(format!(
-            "in named no fields. Expected a comma-separated list of: {}",
-            SEARCH_FIELDS.join(", ")
-        )));
-    }
-    Ok(Some(fields))
 }
 
 /// A row from `search_content`.
@@ -133,8 +99,7 @@ pub fn parse_search_fields(raw: Option<&str>) -> Result<Option<Vec<String>>, Api
 /// Every column of the function's result is exposed, because the ordering means
 /// nothing without them: `match_tier` is what separates a title hit from a
 /// fuzzy one from a transcript one, and `score` only orders *within* a tier. A
-/// flattened `rank` would lose both, and would also fail to deserialise - the
-/// function has never returned a column by that name.
+/// flattened `rank` would lose both.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SearchResult {
     pub id: String,
@@ -164,80 +129,29 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
-    pub fn from_row(row: &QueryResult) -> Result<Self, sea_orm::DbErr> {
-        let id: String = row.try_get("", "id")?;
-        let source: String = row.try_get("", "source")?;
-        let start_ms: Option<i32> = row.try_get("", "start_ms")?;
-
-        // `&t=` takes seconds; passing milliseconds would seek to about a
-        // thousand times the intended position.
-        let url = match start_ms {
-            Some(ms) => format!("https://www.youtube.com/watch?v={id}&t={}s", ms / 1000),
-            None => format!("https://www.youtube.com/watch?v={id}"),
-        };
-
-        Ok(Self {
-            id,
-            channel_id: row.try_get("", "channel_id")?,
-            title: row.try_get("", "title")?,
-            description: row.try_get("", "description")?,
-            thumbnail_url: row.try_get("", "thumbnail_url")?,
-            published_at: row.try_get("", "published_at")?,
-            source,
-            score: row.try_get("", "score")?,
-            match_tier: row.try_get("", "match_tier")?,
-            matched_by: row.try_get("", "matched_by")?,
-            matched_field: row.try_get("", "matched_field")?,
-            snippet: row.try_get("", "snippet")?,
+    /// A library hit, plus the one thing HTTP needs and SQL does not: a link a
+    /// browser can open.
+    ///
+    /// `reference()` in the library already builds that link, including the
+    /// playlist case and the `&t=` seek for a transcript hit, so the two
+    /// front-ends cannot hand out different URLs for the same row.
+    pub fn from_hit(hit: tango_core::search::SearchHit) -> Self {
+        let url = hit.reference();
+        Self {
+            id: hit.id,
+            channel_id: hit.channel_id,
+            title: hit.title,
+            description: hit.description,
+            thumbnail_url: hit.thumbnail_url,
+            published_at: hit.published_at.map(|at| at.with_timezone(&Utc)),
+            source: hit.source,
+            score: hit.score,
+            match_tier: hit.match_tier,
+            matched_by: hit.matched_by,
+            matched_field: hit.matched_field,
+            snippet: hit.snippet,
+            start_ms: hit.start_ms,
             url,
-            start_ms,
-        })
-    }
-}
-
-/// A validated query string.
-///
-/// The character filter is not decoration. The search function is called twice
-/// per transcript hit: once for the AND that decides which documents match, and
-/// again to build an OR-ed variant that locates a cue. An unbalanced quote is
-/// absorbed by the first and is a parse error in the second, so the input is
-/// reduced to characters that mean something before it ever reaches SQL.
-pub struct SearchQuery(String);
-
-impl SearchQuery {
-    pub fn parse(raw: &str) -> Result<Self, crate::errors::ApiError> {
-        use crate::errors::ApiError;
-
-        let q = raw.trim();
-        if q.is_empty() {
-            return Err(ApiError::BadRequest("q cannot be empty".into()));
         }
-        if q.chars().count() < 3 {
-            return Err(ApiError::BadRequest(
-                "q must be at least 3 characters".into(),
-            ));
-        }
-        if q.chars().count() > 100 {
-            return Err(ApiError::BadRequest(
-                "q must be 100 characters or less".into(),
-            ));
-        }
-
-        let q: String = q
-            .chars()
-            .filter(|c| c.is_alphanumeric() || c.is_whitespace() || "-:'\"()".contains(*c))
-            .collect();
-        let q = q.trim().to_string();
-
-        if q.is_empty() {
-            return Err(ApiError::BadRequest(
-                "q contains no searchable characters".into(),
-            ));
-        }
-        Ok(Self(q))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 }

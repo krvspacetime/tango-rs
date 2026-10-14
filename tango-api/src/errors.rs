@@ -57,3 +57,14 @@ impl From<sea_orm::DbErr> for ApiError {
         ApiError::Database(e.to_string())
     }
 }
+
+/// A database call in the library failed.
+///
+/// Its detail goes to the log and never to the body, exactly as a `DbErr` does -
+/// a Postgres error can carry part of the connection string, and that is as
+/// true of a search as of anything else.
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError::Database(e.to_string())
+    }
+}

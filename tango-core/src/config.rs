@@ -69,21 +69,40 @@ impl AppConfig {
 /// the binary runs from the project root, which is the documented way to run
 /// it, but not from a subdirectory - and `tango-api/` lives in one and shares
 /// this file. So both walk up, and one `.env` configures both.
-fn load_env() {
-    let mut dir = std::env::current_dir().ok();
-    while let Some(candidate) = dir {
-        let path = candidate.join(".env");
+/// The first `.env` at or above the working directory, if there is one.
+///
+/// Public because `bootstrap` needs to know whether the file exists before it
+/// decides to write one, and walking up twice would be two definitions of
+/// where configuration lives.
+pub fn env_file() -> Option<PathBuf> {
+    let mut dir = std::env::current_dir().ok()?;
+    loop {
+        let path = dir.join(".env");
         if path.is_file() {
-            let _ = dotenvy::from_path(&path);
-            return;
+            return Some(path);
         }
-        dir = candidate.parent().map(|p| p.to_path_buf());
+        dir = dir.parent()?.to_path_buf();
     }
+}
 
-    // Nothing found. Not an error on its own: every setting can also come from
-    // the real environment, and the error that follows is about a missing
-    // DB_URL, which is more useful than "no .env here".
-    let _ = dotenvy::dotenv();
+/// Loads the first `.env` found walking up from the working directory.
+///
+/// `dotenvy::dotenv()` reads only the current directory. That is enough when the
+/// binary runs from the project root, which is the documented way to run
+/// it, but not from a subdirectory - and `tango-api/` lives in one and shares
+/// this file. So both walk up, and one `.env` configures both.
+fn load_env() {
+    match env_file() {
+        Some(path) => {
+            let _ = dotenvy::from_path(&path);
+        }
+        // Nothing found. Not an error on its own: every setting can also come
+        // from the real environment, and the error that follows is about a
+        // missing DB_URL, which is more useful than "no .env here".
+        None => {
+            let _ = dotenvy::dotenv();
+        }
+    }
 }
 
 /// Resolves the connection string, and which profile it came from.

@@ -93,11 +93,22 @@ pub async fn run(config: &AppConfig) -> Report {
     let mut report = Report::default();
 
     // --- yt-dlp ---
-    // Ten seconds: `--version` is a local process launch, not a network call,
-    // and doctor's own budget is the point.
+    // Sixty seconds, which is generous for a process that prints a version
+    // string and nothing else, and is still the right shape for this check:
+    // what it costs is *launching yt-dlp*, not talking to YouTube.
+    //
+    // The previous budget was ten, on the reasoning that a local launch is
+    // instant. It is not. `yt-dlp.exe` is a self-contained ~30MB Python
+    // zipapp, and measured here `--version` took 15.2s and then 21.5s on
+    // consecutive runs - so the check could not pass on this machine, and
+    // `doctor` reported a working install as broken. A diagnostic that fails
+    // for a reason its own subject would call slow is worse than a slow one.
+    //
+    // The database timeouts below are the ones that have to answer quickly,
+    // because an unreachable host is the common failure there; this is not it.
     let backend = YtdlpBackend::with_timeout(
         config.yt_dlp().to_path_buf(),
-        Some(std::time::Duration::from_secs(10)),
+        Some(std::time::Duration::from_secs(60)),
     );
     match backend.version().await {
         Ok(version) => report.push(Check::new("yt-dlp", Status::Ok, version)),

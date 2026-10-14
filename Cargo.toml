@@ -1,36 +1,32 @@
 [workspace]
-# tango-api is a member rather than a separate build. It is a read-only view
-# of the database this crate writes, and the two change together: a migration
-# that changes a function signature is a change to the CLI's call site and the
-# API's at the same time, and a workspace is what makes `cargo test
-# --workspace` cover both. It also gives them one Cargo.lock, so the sea-orm
-# versions cannot drift apart - which the dependency comment in
-# tango-api/Cargo.toml already argues for.
-members = ["tango-api"]
+# One repository, three crates, one lockfile:
+#
+#   tango-core   the library. schema, backends, the harvest and search
+#                pipelines, and everything the two binaries must agree on.
+#   tango-rs     this package. the `tango-rs` binary: argument parsing and
+#                output, nothing else.
+#   tango-api    the read-only HTTP view of the same database.
+#
+# A migration that changes a function signature is a change to the library and
+# both binaries at once, and a workspace is what makes `cargo build --workspace`
+# and `cargo test --workspace` cover all three. One lockfile also means the
+# sea-orm versions cannot drift apart, which is the reason tango-api pins the
+# same version the harvester does.
+members = ["tango-api", "tango-core"]
 
 [package]
 name = "tango-rs"
 version = "0.1.0"
 edition = "2024"
+description = "Harvest YouTube metadata into PostgreSQL, and search it"
+# No `license` field yet. tango-api descends from krvspacetime/eza-rs, which
+# carries no license of its own, so picking one is a decision to make
+# deliberately rather than a default to inherit.
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+tango-core = { path = "tango-core" }
 anyhow = "1"
-dotenvy = "0.15.7"
-sea-orm = { version = "2.0.3", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
-# Pinned to the same version as sea-orm above. The SeaORM migration docs target
-# 2.0.x; the 1.1 line has had no release since Nov 2025.
-#
-# 2.0.4 landed two days before this commit and is deliberately not used: there
-# is no reason for an application to be the first thing to run it.
-#
-# Default features are off because they pull in `cli`, which drags in clap,
-# dotenvy, and the whole sea-orm-cli binary. tango-rs runs migrations from its
-# own `migrate` subcommand and never shells out to the standalone CLI, so that
-# is several minutes of build time spent on a binary nothing calls.
-sea-orm-migration = { version = "2.0.3", default-features = false, features = ["sqlx-postgres", "runtime-tokio-rustls"] }
-tokio = { version = "1.52.3", features = ["full"] }
 argh = "0.1.19"
-reqwest = { version = "0.12", features = ["json"] }
-chrono = { version = "0.4.45", features = ["serde"] }
+serde_json = "1"
+sea-orm = { version = "2.0.3", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+tokio = { version = "1.52.3", features = ["full"] }

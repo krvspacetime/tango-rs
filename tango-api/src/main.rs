@@ -16,6 +16,22 @@ mod models;
 mod routes;
 mod services;
 
+const USAGE: &str = "\
+tango-api - read-only HTTP view of the database tango-rs writes
+
+USAGE:
+    tango-api                      serve the API
+    tango-api migrate              apply pending schema migrations
+    tango-api migrate --status      list every migration and which are applied
+    tango-api help
+
+ENVIRONMENT:
+    PORT, HOST                 where to listen (default 127.0.0.1:3000)
+    DB_URL, or DB_*           the database to read
+    TANGO_PROFILE             selects DB_URL_<PROFILE>
+    RUST_LOG                   log filter (default tango_api=info)
+";
+
 /// A read-only HTTP view of the database `tango-rs` writes.
 ///
 /// The pool is shared and wrapped in an `Arc` so every handler clones a handle
@@ -26,11 +42,71 @@ pub struct AppState {
     pub pool: DatabaseConnection,
 }
 
+/// `migrate` and `migrate --status`.
+///
+/// A separate path through the same binary, because the API reads a database it
+/// does not create. Someone who installs only `tango-api` - which is a
+/// reasonable thing to want, to serve a corpus harvested elsewhere - would
+/// otherwise have to install the harvester just to create the tables.
+///
+/// The migrations are the harvester's, from `tango-core`: the schema is the
+/// contract between the two, and a second copy of it here is how they would
+/// come to disagree.
+async fn run_migrate(config: &config::Config) -> Result<(), Box<dyn std::error::Error>> {
+    let pool = db::connect(config).await?;
+    let status_only = std::env::args().any(|a| a == "--status");
+
+    if status_only {
+        let pending = tango_core::migration::pending(&pool).await?;
+        for name in &tango_core::migration::all() {
+            let state = if pending.iter().any(|p| p == name) {
+                "pending"
+            } else {
+                "applied"
+            };
+            println!("{state:>8}  {name}");
+        }
+        if pending.is_empty() {
+            println!("\nschema is up to date");
+        } else {
+            println!("\n{} pending: run `tango-api migrate`", pending.len());
+        }
+        return Ok(());
+    }
+
+    let pending = tango_core::migration::pending(&pool).await?;
+    if pending.is_empty() {
+        println!("[migrate] already up to date");
+        return Ok(());
+    }
+    eprintln!("[migrate] applying {} migration(s):", pending.len());
+    for name in &pending {
+        eprintln!("  - {name}");
+    }
+    tango_core::migration::up(&pool).await?;
+    eprintln!("[migrate] done");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Loads the project's .env by walking up from here. See `load_env`.
     load_env();
     let config = config::Config::load();
+
+    // Checked before the logging setup, so a one-shot command does not
+    // initialise a subscriber it will never use.
+    match std::env::args().nth(1).as_deref() {
+        Some("migrate") => return run_migrate(&config).await,
+        Some("help") | Some("--help") | Some("-h") => {
+            println!("{}", USAGE);
+            return Ok(());
+        }
+        Some(other) => {
+            return Err(format!("unknown argument {other:?}\n\n{USAGE}").into());
+        }
+        None => {}
+    }
 
     tracing_subscriber::registry()
         .with(

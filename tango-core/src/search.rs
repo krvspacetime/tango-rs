@@ -65,6 +65,77 @@ pub struct SearchQuery {
 /// Every field a search can be pointed at, in the order the help lists them.
 pub const SEARCH_FIELDS: [&str; 4] = ["title", "description", "tags", "transcript"];
 
+/// The text search configuration the generated tsvector columns are built with.
+///
+/// Advisory for videos and playlists, whose columns are generated at
+/// `'english'` and cannot be reconfigured without rewriting the table. It does
+/// apply to the query, so a differently-worded query parses differently — but
+/// the stored vectors will not have been stemmed that way, which is why the
+/// parameter exists and why the generated columns are the hard constraint.
+pub const DEFAULT_TEXT_CONFIG: &str = "english";
+
+/// A query that cannot be searched, and why.
+///
+/// A plain message rather than an error enum, because the two callers want
+/// different things from a refusal: the CLI prints it, the API turns it into a
+/// 400. Neither needs to match on which rule was broken.
+#[derive(Debug)]
+pub struct InvalidQuery(pub String);
+
+impl std::fmt::Display for InvalidQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidQuery {}
+
+/// The longest query accepted, in characters.
+pub const MAX_QUERY_CHARS: usize = 100;
+
+/// The shortest. Two characters produce a tsquery that matches most of a
+/// corpus, which is a scan dressed up as a search.
+pub const MIN_QUERY_CHARS: usize = 3;
+
+/// Reduces a query to the text worth searching, or refuses it.
+///
+/// The character filter is not decoration. The search function is called twice
+/// per transcript hit: once for the AND that decides which documents match, and
+/// again to build an OR-ed variant that locates a cue. An unbalanced quote is
+/// absorbed by the first and is a parse error in the second, so the input is
+/// reduced to characters that mean something before it ever reaches SQL.
+///
+/// This lived only in the API, which meant the CLI could be handed a query that
+/// the same database would have rejected - and would fail on it with a
+/// Postgres parse error instead of a sentence saying what was wrong.
+pub fn validate_query(raw: &str) -> Result<String, InvalidQuery> {
+    let q = raw.trim();
+    if q.is_empty() {
+        return Err(InvalidQuery("q cannot be empty".into()));
+    }
+    if q.chars().count() < MIN_QUERY_CHARS {
+        return Err(InvalidQuery(format!(
+            "q must be at least {MIN_QUERY_CHARS} characters"
+        )));
+    }
+    if q.chars().count() > MAX_QUERY_CHARS {
+        return Err(InvalidQuery(format!(
+            "q must be {MAX_QUERY_CHARS} characters or less"
+        )));
+    }
+
+    let q: String = q
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || "-:'\"()".contains(*c))
+        .collect();
+    let q = q.trim().to_string();
+
+    if q.is_empty() {
+        return Err(InvalidQuery("q contains no searchable characters".into()));
+    }
+    Ok(q)
+}
+
 /// Parses `--in` into the list the database takes.
 ///
 /// A comma-separated list rather than a repeated flag, so it reads the same in
@@ -123,21 +194,55 @@ pub fn parse_search_fields(raw: Option<&str>) -> anyhow::Result<Vec<String>> {
 const CALL: &str = "SELECT * FROM public.search_content(\
      $1, $2::int, $3::int, $4::text[], $5, $6::regconfig, $7, $8)";
 
+/// The same call without the paging parameters, for a total.
+const COUNT: &str = "SELECT public.search_content_count(\
+     $1, $4::text[], $5, $6::regconfig, $7, $8)";
+
+/// The values both statements bind, in the order both expect.
+///
+/// One definition of the argument list, because `search_content` and
+/// `search_content_count` take the same six search parameters in the same
+/// order and the page and the total must not be able to disagree about which
+/// search produced them.
+fn values(q: &SearchQuery, page: u32, page_size: u32) -> [sea_orm::Value; 8] {
+    [
+        q.text.clone().into(),
+        page.max(1).into(),
+        page_size.max(1).into(),
+        search_fields_value(q.search_in.as_deref()),
+        q.channel_id.clone().into(),
+        q.text_config.clone().into(),
+        q.include_fuzzy.into(),
+        q.substring.into(),
+    ]
+}
+
+/// How many results a search has in total.
+///
+/// Counts the same `search_all_hits` the page comes from, so a total and a page
+/// cannot describe different searches. A caller that wants a pager needs this
+/// and had no way to ask before.
+pub async fn count(db: &DatabaseConnection, q: &SearchQuery) -> anyhow::Result<u64> {
+    let statement =
+        Statement::from_sql_and_values(DbBackend::Postgres, COUNT, values(q, q.page, q.page_size));
+
+    let row = db
+        .query_one_raw(statement)
+        .await
+        .map_err(|e| anyhow::anyhow!("search count failed: {e}"))?;
+
+    // `search_content_count` returns bigint, and sqlx-postgres has no u64
+    // codec - reading it as one fails at runtime.
+    Ok(row
+        .map(|row| row.try_get::<i64>("", "search_content_count"))
+        .transpose()?
+        .unwrap_or(0)
+        .max(0) as u64)
+}
+
 pub async fn search(db: &DatabaseConnection, q: &SearchQuery) -> anyhow::Result<Vec<SearchHit>> {
-    let statement = Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        CALL,
-        [
-            q.text.clone().into(),
-            q.page.max(1).into(),
-            q.page_size.max(1).into(),
-            search_fields_value(q.search_in.as_deref()),
-            q.channel_id.clone().into(),
-            q.text_config.clone().into(),
-            q.include_fuzzy.into(),
-            q.substring.into(),
-        ],
-    );
+    let statement =
+        Statement::from_sql_and_values(DbBackend::Postgres, CALL, values(q, q.page, q.page_size));
 
     let rows = db
         .query_all_raw(statement)

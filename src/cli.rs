@@ -1,5 +1,5 @@
-use crate::models::events::Event;
 use argh::FromArgs;
+use tango_core::models::events::Event;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YoutubeBackendType {
@@ -50,6 +50,7 @@ pub enum Subcommand {
     Video(VideoCommand),
     Playlist(PlaylistCommand),
     Channel(ChannelCommand),
+    Bootstrap(BootstrapCommand),
     Migrate(MigrateCommand),
     Categorize(CategorizeCommand),
     Search(SearchCommand),
@@ -185,9 +186,9 @@ pub struct SearchCommand {
     /// answer instead.
     pub no_fuzzy: bool,
 
-    #[argh(option, default = "String::from(\"english\")")]
+    #[argh(option)]
     /// postgres text search configuration (default: english).
-    pub lang: String,
+    pub lang: Option<String>,
 
     #[argh(switch)]
     /// print raw json instead of a readable summary.
@@ -202,6 +203,11 @@ pub struct CategorizeCommand {
     /// channel handle, UC... id, or channel URL.
     pub channel: String,
 }
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "bootstrap")]
+/// Get from nothing to a working database.
+pub struct BootstrapCommand {}
 
 #[derive(FromArgs, PartialEq, Debug)]
 #[argh(subcommand, name = "migrate")]
@@ -339,9 +345,10 @@ pub struct ChannelCommand {
 impl From<Subcommand> for Event {
     fn from(sub: Subcommand) -> Self {
         match sub {
-            // Migration and categorize are not harvest events; both are
-            // dispatched directly.
-            Subcommand::Migrate(_)
+            // Migration, bootstrap and categorize are not harvest events; all
+            // are dispatched directly.
+            Subcommand::Bootstrap(_)
+            | Subcommand::Migrate(_)
             | Subcommand::Categorize(_)
             | Subcommand::Search(_)
             | Subcommand::Doctor(_)
