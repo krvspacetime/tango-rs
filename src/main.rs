@@ -141,6 +141,14 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
             .lang
             .unwrap_or_else(|| tango_core::search::DEFAULT_TEXT_CONFIG.to_string()),
         include_fuzzy: !cmd.no_fuzzy,
+        sort_by: match cmd.sort_by.as_deref() {
+            Some(key) => tango_core::search::SearchSort::parse(key)?,
+            None => tango_core::search::SearchSort::default(),
+        },
+        // The API takes `desc`; a switch that defaults to false would make
+        // ascending the default, and oldest-first is not what anyone wants from
+        // a "sort by published_at".
+        desc: !cmd.asc,
     };
     let hits = tango_core::search::search(&db, &query).await?;
 
@@ -151,6 +159,13 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
     }
 
     if cmd.json {
+        // The sort is echoed rather than left implicit: `--sort-by title`
+        // discards the tier ordering, and a consumer of this output cannot see
+        // that from the rows alone.
+        let order = serde_json::json!({
+            "sort_by": query.sort_by.as_str(),
+            "desc": query.desc,
+        });
         let payload: Vec<serde_json::Value> = hits
             .iter()
             .map(|hit| {
@@ -172,7 +187,13 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
                 })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "order": order,
+                "results": payload,
+            }))?
+        );
         return Ok(());
     }
 

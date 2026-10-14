@@ -3,6 +3,9 @@ use crate::models::search::{ListSearchParams, SearchResult};
 
 pub const DEFAULT_SEARCH_PAGE_SIZE: u32 = 24;
 pub const DEFAULT_SEARCH_SUBSTRING: bool = false;
+/// Descending, so `?sort_by=published_at` is newest first without a second
+/// parameter. Meaningless for relevance, which is always best-first.
+pub const DEFAULT_SEARCH_DESC: bool = true;
 
 /// The text search configuration the generated tsvector columns are built with.
 ///
@@ -29,6 +32,19 @@ pub struct SearchResponse {
     /// driving a cursor does not need the count, and deriving it is one extra
     /// column of response either way.
     pub has_more: bool,
+    /// The order the results came in.
+    ///
+    /// Echoed because sorting by anything but `relevance` discards the tier
+    /// ordering, and a client cannot tell from the rows alone that it was
+    /// discarded.
+    pub order: SearchOrder,
+}
+
+/// What was asked for, as applied.
+#[derive(Debug, serde::Serialize)]
+pub struct SearchOrder {
+    pub sort_by: String,
+    pub desc: bool,
 }
 
 impl<'a> SearchService<'a> {
@@ -86,6 +102,10 @@ impl<'a> SearchService<'a> {
             total_pages: (total as f64 / page_size as f64).ceil() as u32,
             has_more,
             total,
+            order: SearchOrder {
+                sort_by: params.sort_by.as_str().to_string(),
+                desc: params.desc,
+            },
         })
     }
 
@@ -104,6 +124,39 @@ impl<'a> SearchService<'a> {
             channel_id: params.channel_id.clone(),
             text_config: params.text_config.clone(),
             include_fuzzy: params.include_fuzzy,
+            sort_by: params.sort_by,
+            desc: params.desc,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The order is echoed so a client can see that the tier ordering was
+    /// discarded. Its shape is the contract, and nothing else in the crate
+    /// would fail if it changed - so it is pinned here rather than discovered.
+    #[test]
+    fn the_response_echoes_the_order_that_was_applied() {
+        let response = SearchResponse {
+            results: Vec::new(),
+            current_page: 1,
+            page_size: 24,
+            total: 41,
+            total_pages: 2,
+            has_more: true,
+            order: SearchOrder {
+                sort_by: "published_at".to_string(),
+                desc: true,
+            },
+        };
+
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["order"]["sort_by"], "published_at");
+        assert_eq!(json["order"]["desc"], true);
+        // The rest of the response is unchanged by the sort addition.
+        assert_eq!(json["total"], 41);
+        assert_eq!(json["has_more"], true);
     }
 }

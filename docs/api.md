@@ -21,7 +21,7 @@ curl "http://127.0.0.1:3000/search?q=spider+web"
 | `GET /playlists` | `page`, `page_size`, `sort_by`, `desc`, `channel_id` |
 | `GET /playlists/{id}` | |
 | `GET /playlists/{id}/videos` | in playlist order, not sortable |
-| `GET /search` | `q`, `page`, `page_size`, `in`, `substring`, `channel_id`, `no_fuzzy`, `text_config` |
+| `GET /search` | `q`, `page`, `page_size`, `in`, `substring`, `channel`, `sort_by`, `desc`, `no_fuzzy`, `text_config` |
 | `GET /transcripts/search` | `query` or `q`, `page`, `page_size`, `video_id`, `lang`, `source`, `sort_by`, `require_all` |
 | `GET /videos/{id}/transcript` | the whole deduplicated body |
 
@@ -36,6 +36,8 @@ the CLI are one query, not two implementations of one.
 curl "http://127.0.0.1:3000/search?q=spider+web"
 curl "http://127.0.0.1:3000/search?q=spider&in=title,description"
 curl "http://127.0.0.1:3000/search?q=web+slingin&substring=true&in=description"
+curl "http://127.0.0.1:3000/search?q=spider&sort_by=published_at"
+curl "http://127.0.0.1:3000/search?q=spider&sort_by=published_at&desc=false"
 curl "http://127.0.0.1:3000/search?q=spider&channel=UCHnyfMqiRRG1u-2MsSQLbXA&page=2"
 ```
 
@@ -44,10 +46,36 @@ curl "http://127.0.0.1:3000/search?q=spider&channel=UCHnyfMqiRRG1u-2MsSQLbXA&pag
 | `q` | — | Required. `"quoted phrases"`, `OR`, and `-negation`. 3–100 characters |
 | `in` | `title,description,tags,transcript` | Comma separated. Which text may match |
 | `substring` | `false` | Literal matching over `in`, skipping the text index |
+| `sort_by` | `relevance` | `relevance`, `published_at`, `title` |
+| `desc` | `true` | Descending. Meaningless for `relevance` |
 | `channel` | — | A `UC…` id |
 | `no_fuzzy` | `false` | Drop the typo-tolerant tier |
 | `text_config` | `english` | Advisory — see below |
 | `page`, `page_size` | `1`, `24` | |
+
+### Sorting
+
+`sort_by` takes three keys. **`relevance` is the default and is not a plain score
+sort** — it is the tier ordering described below: a title match above a fuzzy
+title match, a fuzzy match above a transcript hit.
+
+Sorting by `published_at` or `title` **discards the tier ordering entirely**. That
+is what the request means — "the newest of whatever matched" rather than "the
+newest good match" — so a description-only hit can outrank a title match when you
+ask for it. `desc` has no effect on `relevance`, which is always best-first.
+
+`score` is deliberately not a key: `ts_rank` is not comparable across tiers, which
+is the reason the tiers exist.
+
+The response echoes what was applied, because a client cannot tell from the rows
+that the tier ordering was discarded:
+
+```json
+{ "results": [ ... ], "total": 41, "order": { "sort_by": "published_at", "desc": true } }
+```
+
+An unknown key is a `400` naming the accepted ones, the same as an unknown
+field.
 
 ### What a hit looks like
 
@@ -89,6 +117,15 @@ The response carries `total`, `total_pages` and `has_more`. The total comes from
 drawn from — the same query by construction, so the two cannot drift apart.
 
 ## Things worth knowing before you build on it
+
+**A video never appears twice in one result set.** Each weaker tier suppresses
+itself against every stronger one. That was true for transcripts from the start
+and for the fuzzy tier against descriptions and tags — but *not* against a title
+full-text match, which made `?in=title` return each matching video twice:
+`Spider-Man` tokenises to both `spider-man` and `spider`, so most titles that
+matched by full text also matched by trigram. On a corpus of 8,748 videos,
+`?q=spider&in=title` returned 78 rows for 41 distinct videos. Fixed in migration
+0019.
 
 **`in` refuses a field it does not know.** A misspelled field is a `400` with
 the valid list, not a silently narrower search — a narrower search that finds

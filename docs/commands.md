@@ -581,6 +581,8 @@ the description or the tags.
 | `--page` | `1` | One-based |
 | `--in <fields>` | all four | Comma separated: `title`, `description`, `tags`, `transcript` |
 | `--substring` | off | Literal matching over `--in`, skipping full-text search |
+| `--sort-by <key>` | `relevance` | `relevance`, `published_at`, `title` |
+| `--asc` | off | Oldest first. Only means anything with `--sort-by published_at` |
 | `--channel` | — | Restrict to one channel, by `UC…` id |
 | `--lang` | `english` | PostgreSQL text search configuration |
 | `--no-fuzzy` | off | Full-text only; drops the trigram tier |
@@ -620,6 +622,40 @@ The API takes the same two parameters, spelled the same way:
 `?in=title,description` and `?substring=true`. A bad field is a `400`, not a
 narrower result set.
 
+### What a search is ordered by
+
+`--sort-by` takes `relevance` (the default), `published_at` or `title`:
+
+```powershell
+# The best matches, which is what relevance means.
+cargo run -- search "spider"
+
+# The newest of whatever matched.
+cargo run -- search "spider" --in title --sort-by published_at
+
+# Oldest first.
+cargo run -- search "spider" --in title --sort-by published_at --asc
+
+# Alphabetical.
+cargo run -- search "spider" --in title --sort-by title --asc
+```
+
+**Sorting by anything but relevance discards the tier ordering.** That is what the
+request means — "the newest of whatever matched", not "the newest good match" —
+and it is why `--asc` does nothing for `relevance`, which is always best-first.
+
+`score` is not a key, and its absence is deliberate: `ts_rank` is not comparable
+across tiers, which is the reason the tiers exist. A `score` sort would offer
+back the ordering migration 0005 was written to fix. An unknown key is refused
+with the list of accepted ones, like an unknown field.
+
+The ordering happens in SQL *before* paging, which is the only place it can: a
+page sorted afterwards would be the page relevance already chose, reordered.
+
+`--json` echoes the order that was applied, because `--sort-by title` cannot be
+seen in the rows themselves.
+
+
 ### Three tiers
 
 Results come back in tiers, strongest first, and paging is by
@@ -649,9 +685,19 @@ X; a transcript match says X was **said** somewhere in ninety minutes, which
 might be an aside. Merging them onto one numeric scale would let a lucky phrase
 in a long transcript outrank a precise title match.
 
-A video whose own metadata matched is not also returned as a transcript hit — the
-same suppression the fuzzy branch uses — so the same video never appears twice,
-whichever fields are in `--in`.
+A video never appears twice in one result set, whichever fields are in `--in`.
+Each weaker tier suppresses itself against every stronger one — a video whose
+metadata matched is not also a transcript hit, and is not also a fuzzy hit.
+
+That last suppression was **missing for the title** until migration 0019, and it
+was not a small thing: `Spider-Man` tokenises to both `spider-man` and `spider`,
+so most titles that matched by full text also matched by trigram, and each came
+back twice. Measured on this corpus, `--in title` for `spider` returned **78 rows
+for 41 distinct videos** — so nearly half of every title search was a duplicate,
+`total` counted them, and pages were half empty. It was easy to miss under
+relevance ordering, where the two copies land in different tiers and can be far
+apart; sorting by date put them side by side and made it obvious.
+
 
 ### `--no-fuzzy` does not drop transcripts
 

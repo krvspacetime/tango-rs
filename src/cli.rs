@@ -187,6 +187,20 @@ pub struct SearchCommand {
     pub no_fuzzy: bool,
 
     #[argh(option)]
+    /// what to order results by: relevance, published_at, title. default
+    /// relevance, which is the tier ordering - a title match above a
+    /// description one, a fuzzy title above a transcript hit.
+    ///
+    /// sorting by anything else discards that, which is what the request means:
+    /// the newest of whatever matched, rather than the best match.
+    pub sort_by: Option<String>,
+
+    #[argh(switch)]
+    /// oldest first, rather than newest. only means anything with --sort-by
+    /// published_at; relevance is always best-first.
+    pub asc: bool,
+
+    #[argh(option)]
     /// postgres text search configuration (default: english).
     pub lang: Option<String>,
 

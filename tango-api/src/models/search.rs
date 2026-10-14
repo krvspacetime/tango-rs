@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::errors::ApiError;
 use crate::models::pagination::PaginationParams;
 use crate::services::search::{
-    DEFAULT_SEARCH_PAGE_SIZE, DEFAULT_SEARCH_SUBSTRING, DEFAULT_TEXT_CONFIG,
+    DEFAULT_SEARCH_DESC, DEFAULT_SEARCH_PAGE_SIZE, DEFAULT_SEARCH_SUBSTRING, DEFAULT_TEXT_CONFIG,
 };
 
 #[derive(Deserialize)]
@@ -30,6 +30,16 @@ pub struct SearchParams {
     /// list nor applied to anything but the title.
     pub substring: Option<bool>,
     pub channel_id: Option<String>,
+    /// What to order results by: `relevance` (default), `published_at` or
+    /// `title`.
+    ///
+    /// Sorting by anything but relevance discards the tier ordering, which is
+    /// what the request means: the newest of whatever matched, rather than the
+    /// best match. `score` is deliberately not offered — ts_rank is not
+    /// comparable across tiers, which is the reason the tiers exist.
+    pub sort_by: Option<String>,
+    /// Descending. Meaningless for `relevance`, which is always best-first.
+    pub desc: Option<bool>,
     /// Drop the fuzzy trigram tier. It matches whole words, so it forgives a
     /// typo; this asks for the exact answer instead. Transcript hits are *not*
     /// affected: they are real full-text, and asking for precision should not
@@ -51,6 +61,8 @@ pub struct ListSearchParams {
     pub substring: bool,
     pub channel_id: Option<String>,
     pub include_fuzzy: bool,
+    pub sort_by: tango_core::search::SearchSort,
+    pub desc: bool,
     pub text_config: String,
 }
 
@@ -69,6 +81,15 @@ impl SearchParams {
             substring: self.substring.unwrap_or(DEFAULT_SEARCH_SUBSTRING),
             channel_id: self.channel_id,
             include_fuzzy: !self.no_fuzzy.unwrap_or(false),
+            // Parsed here rather than by serde, so the error names the accepted
+            // keys. The other endpoints take `sort_by` straight from the query
+            // string, and an unrecognised one there fails with serde's wording.
+            sort_by: match self.sort_by.as_deref() {
+                Some(key) => tango_core::search::SearchSort::parse(key)
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+                None => tango_core::search::SearchSort::default(),
+            },
+            desc: self.desc.unwrap_or(DEFAULT_SEARCH_DESC),
             text_config: self
                 .text_config
                 .unwrap_or_else(|| DEFAULT_TEXT_CONFIG.to_string()),
@@ -153,5 +174,84 @@ impl SearchResult {
             start_ms: hit.start_ms,
             url,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(q: &str) -> SearchParams {
+        SearchParams {
+            q: Some(q.to_string()),
+            page: None,
+            page_size: None,
+            search_in: None,
+            substring: None,
+            channel_id: None,
+            sort_by: None,
+            desc: None,
+            no_fuzzy: None,
+            text_config: None,
+        }
+    }
+
+    #[test]
+    fn relevance_is_the_default_order() {
+        let list = params("spider").into_list().unwrap();
+        assert_eq!(list.sort_by, tango_core::search::SearchSort::Relevance);
+        // Descending, so `?sort_by=published_at` is newest first without a
+        // second parameter being required.
+        assert!(list.desc);
+    }
+
+    #[test]
+    fn a_sort_key_from_the_query_string_reaches_the_library_query() {
+        let list = SearchParams {
+            sort_by: Some("published_at".into()),
+            desc: Some(false),
+            ..params("spider")
+        }
+        .into_list()
+        .unwrap();
+        assert_eq!(list.sort_by, tango_core::search::SearchSort::PublishedAt);
+        assert!(!list.desc);
+    }
+
+    #[test]
+    fn an_unknown_sort_key_is_a_400_naming_the_accepted_ones() {
+        // `score` is the one a caller is most likely to try, and the reason it
+        // is not a key is worth the error saying.
+        let err = SearchParams {
+            sort_by: Some("score".into()),
+            ..params("spider")
+        }
+        .into_list()
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("score"), "{message}");
+        assert!(
+            message.contains("relevance, published_at, title"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_is_refused_before_the_search_runs() {
+        assert!(
+            SearchParams {
+                search_in: Some("title,descriptoin".into()),
+                ..params("spider")
+            }
+            .into_list()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_absent_field_list_stays_absent_rather_than_being_restated() {
+        // NULL, so the database default is the one definition of an
+        // unqualified search and a client cannot drift from it.
+        assert_eq!(params("spider").into_list().unwrap().search_in, None);
     }
 }

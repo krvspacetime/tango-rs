@@ -154,8 +154,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // not - and the first of those is the one a person reading a terminal
     // believes.
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
-        format!("could not bind {addr}: {e}. Another tango-api is probably already running: \
-                 Get-NetTCPConnection -LocalPort {} -State Listen", addr.port())
+        format!(
+            "could not bind {addr}: {e}. Another tango-api is probably already running: \
+                 Get-NetTCPConnection -LocalPort {} -State Listen",
+            addr.port()
+        )
     })?;
 
     // After the bind, and still naming the database, so a log line is never

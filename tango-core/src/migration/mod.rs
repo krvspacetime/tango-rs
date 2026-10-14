@@ -38,6 +38,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_0016_harvest_filter_identity::Migration),
             Box::new(m20260101_0017_strict_fuzzy::Migration),
             Box::new(m20260101_0018_search_fields::Migration),
+            Box::new(m20260101_0019_search_sort::Migration),
         ]
     }
 }
@@ -91,3 +92,4 @@ pub mod m20260101_0015_captions_available_meaning;
 pub mod m20260101_0016_harvest_filter_identity;
 pub mod m20260101_0017_strict_fuzzy;
 pub mod m20260101_0018_search_fields;
+pub mod m20260101_0019_search_sort;

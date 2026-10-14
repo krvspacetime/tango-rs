@@ -60,6 +60,69 @@ pub struct SearchQuery {
     /// whole words, so it forgives a typo without matching a fragment of an
     /// unrelated one, and a well-formed query may still want it off.
     pub include_fuzzy: bool,
+    pub sort_by: SearchSort,
+    /// Descending. Meaningless for [`SearchSort::Relevance`], which is always
+    /// best-first; the database is told so explicitly rather than being handed
+    /// a flag it would honour and ignore.
+    pub desc: bool,
+}
+
+/// What a search is ordered by.
+///
+/// Serializable so a front-end can echo the order it applied, with the variant
+/// names matching what [`SearchSort::parse`] accepts — `published_at`, not
+/// `PublishedAt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSort {
+    /// Tier, then field, then score. What a search has always returned.
+    #[default]
+    Relevance,
+    PublishedAt,
+    Title,
+}
+
+impl SearchSort {
+    /// The name the database takes.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SearchSort::Relevance => "relevance",
+            SearchSort::PublishedAt => "published_at",
+            SearchSort::Title => "title",
+        }
+    }
+
+    /// Every accepted key, for an error message.
+    pub fn all() -> [&'static str; 3] {
+        ["relevance", "published_at", "title"]
+    }
+
+    /// Parses a sort key, or explains what was expected.
+    ///
+    /// An unknown key is refused rather than ignored, for the same reason an
+    /// unknown field is: a search that quietly ignored the sort it was asked
+    /// for looks exactly like one that honoured it. `score` is deliberately not
+    /// accepted — ts_rank is not comparable across tiers, which is the reason
+    /// the tiers exist.
+    pub fn parse(raw: &str) -> Result<Self, InvalidQuery> {
+        match raw.trim().to_lowercase().as_str() {
+            "relevance" | "relevance_score" | "best" => Ok(SearchSort::Relevance),
+            "published_at" | "published" | "date" | "newest" => Ok(SearchSort::PublishedAt),
+            "title" | "alphabetical" => Ok(SearchSort::Title),
+            other => Err(InvalidQuery(format!(
+                "unknown sort key {other:?}. Expected one of: {}",
+                SearchSort::all().join(", ")
+            ))),
+        }
+    }
+}
+
+impl std::str::FromStr for SearchSort {
+    type Err = InvalidQuery;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        SearchSort::parse(s)
+    }
 }
 
 /// Every field a search can be pointed at, in the order the help lists them.
@@ -192,20 +255,23 @@ pub fn parse_search_fields(raw: Option<&str>) -> anyhow::Result<Vec<String>> {
 /// implicitly, so the call fails to resolve without them - and the same applies
 /// to a `Vec<String>` arriving as an unknown-type array.
 const CALL: &str = "SELECT * FROM public.search_content(\
-     $1, $2::int, $3::int, $4::text[], $5, $6::regconfig, $7, $8)";
+     $1, $2::int, $3::int, $4::text[], $5, $6::regconfig, $7, $8, $9, $10)";
 
-/// The same call without the paging parameters, for a total.
+/// The same call without the paging parameters or the sort, for a total.
+///
+/// It takes fewer arguments than [`CALL`] binds, which is why the two cannot
+/// share one value list: sqlx-postgres rejects a statement supplied with more
+/// parameters than it declares. Order cannot change how many rows match, so
+/// leaving the sort out is not leaving anything out of the answer.
 const COUNT: &str = "SELECT public.search_content_count(\
      $1, $4::text[], $5, $6::regconfig, $7, $8)";
 
-/// The values both statements bind, in the order both expect.
+/// The values the paged call binds, in the order it expects.
 ///
-/// One definition of the argument list, because `search_content` and
-/// `search_content_count` take the same six search parameters in the same
-/// order and the page and the total must not be able to disagree about which
-/// search produced them.
-fn values(q: &SearchQuery, page: u32, page_size: u32) -> [sea_orm::Value; 8] {
-    [
+/// The sort is bound as text rather than interpolated: the key is a closed set
+/// validated in Rust, and a bound value cannot be a column name anyway.
+fn values(q: &SearchQuery, page: u32, page_size: u32) -> Vec<sea_orm::Value> {
+    vec![
         q.text.clone().into(),
         page.max(1).into(),
         page_size.max(1).into(),
@@ -214,7 +280,17 @@ fn values(q: &SearchQuery, page: u32, page_size: u32) -> [sea_orm::Value; 8] {
         q.text_config.clone().into(),
         q.include_fuzzy.into(),
         q.substring.into(),
+        q.sort_by.as_str().into(),
+        q.desc.into(),
     ]
+}
+
+/// The values the counting call binds: the same search, without the paging and
+/// without the sort, which are the last two arguments.
+fn count_values(q: &SearchQuery) -> Vec<sea_orm::Value> {
+    let mut values = values(q, 1, 1);
+    values.truncate(8);
+    values
 }
 
 /// How many results a search has in total.
@@ -223,8 +299,7 @@ fn values(q: &SearchQuery, page: u32, page_size: u32) -> [sea_orm::Value; 8] {
 /// cannot describe different searches. A caller that wants a pager needs this
 /// and had no way to ask before.
 pub async fn count(db: &DatabaseConnection, q: &SearchQuery) -> anyhow::Result<u64> {
-    let statement =
-        Statement::from_sql_and_values(DbBackend::Postgres, COUNT, values(q, q.page, q.page_size));
+    let statement = Statement::from_sql_and_values(DbBackend::Postgres, COUNT, count_values(q));
 
     let row = db
         .query_one_raw(statement)
@@ -459,5 +534,54 @@ mod tests {
             search_fields_value(None),
             sea_orm::Value::String(None)
         ));
+    }
+
+    // --- the sort ---
+
+    #[test]
+    fn relevance_is_the_default_sort() {
+        assert_eq!(SearchSort::default(), SearchSort::Relevance);
+    }
+
+    #[test]
+    fn the_three_sort_keys_parse_in_any_case() {
+        for (raw, expected) in [
+            ("relevance", SearchSort::Relevance),
+            ("Relevance", SearchSort::Relevance),
+            ("published_at", SearchSort::PublishedAt),
+            ("PUBLISHED_AT", SearchSort::PublishedAt),
+            ("  title ", SearchSort::Title),
+        ] {
+            assert_eq!(SearchSort::parse(raw).unwrap(), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_aliases_are_the_spellings_people_type() {
+        assert_eq!(
+            SearchSort::parse("newest").unwrap(),
+            SearchSort::PublishedAt
+        );
+        assert_eq!(
+            SearchSort::parse("alphabetical").unwrap(),
+            SearchSort::Title
+        );
+    }
+
+    #[test]
+    fn score_is_not_a_sort_key() {
+        // Not an oversight: ts_rank is not comparable across tiers, which is the
+        // reason the tiers exist. Offering it would offer back the ordering 0005
+        // was written to fix.
+        let err = SearchSort::parse("score").unwrap_err().to_string();
+        assert!(err.contains("score"), "{err}");
+        assert!(err.contains("relevance, published_at, title"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_sort_key_is_refused_rather_than_ignored() {
+        // A search that silently ignored the sort it was asked for looks
+        // exactly like one that honoured it.
+        assert!(SearchSort::parse("relevances").is_err());
     }
 }

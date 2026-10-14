@@ -425,6 +425,7 @@ cargo run -- search "spider web"
 cargo run -- search "quantum computr" --no-fuzzy    # full-text only
 cargo run -- search "spider web" --in title,description
 cargo run -- search "web slingin" --substring --in description
+cargo run -- search "spider" --sort-by published_at # newest first
 cargo run -- search "spider web" --channel UCHnyfMqiRRG1u-2MsSQLbXA
 cargo run -- search "spider web" --json
 ```
@@ -433,7 +434,10 @@ cargo run -- search "spider web" --json
 `transcript`, all four by default — and `--substring` matches it literally
 instead of through the full-text index. A video whose title and description
 both match is one result, reporting the stronger field, so every hit carries a
-`matched_field`. The API takes the same two parameters: `?in=`, `?substring=true`.
+`matched_field`. `--sort-by` takes `relevance` (default), `published_at` or
+`title`; sorting by anything but relevance discards the tier ordering, which is
+what "the newest of whatever matched" means. The API takes the same parameters:
+`?in=`, `?substring=true`, `?sort_by=`, `?desc=`.
 
 The fuzzy tier matches **whole words** within `pg_trgm.strict_word_similarity_threshold`
 (0.5), so a typo like `spder man` still finds Spider-Man while `podracing` no
