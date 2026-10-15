@@ -30,5 +30,5 @@ pub mod normalize;
 pub mod runner;
 pub mod vtt;
 
-pub use dedup::deduplicate_blocks;
+pub use dedup::{deduplicate_blocks, deduplicate_cues};
 pub use vtt::{ParsedCue, parse_vtt_cues};

@@ -985,6 +985,18 @@ Fetches and indexes transcripts for a channel's already-harvested videos. Writes
 per-cue rows to `video_transcripts` and a deduplicated body to
 `video_transcript_documents`.
 
+The cue rows are deduplicated too. YouTube's captions roll: each cue restates the
+whole of the one before it and adds the words just spoken, so the raw rows repeat
+every phrase two or three times at two or three positions, and every search result
+came back that many times over. What is stored is one row per thing actually said,
+starting where the previous row ended, which also makes the wholly-repeated cues —
+the ones spanning ten milliseconds — disappear. On the 40-video sample this took
+193,495 rows to 97,433. `cue_index` is renumbered over what was stored, so it stays
+contiguous.
+
+Rows written before this was in place keep the repetition. Re-run without
+`--skip-existing` to refresh them.
+
 ```powershell
 cargo run -- transcript "@veritasium" --limit 5
 cargo run -- transcript "@veritasium" --limit 5 --lang "en:en-orig"

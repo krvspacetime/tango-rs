@@ -80,10 +80,46 @@ impl<'a> TranscriptsService<'a> {
         };
         filters.push(format!("t.tsv @@ {match_expr}"));
 
-        // The rank and the headline always use the all-term query: a partial
-        // match should rank below one that satisfies the whole request, and the
-        // snippet should highlight the phrase the caller actually typed.
-        let rank_expr = format!("websearch_to_tsquery('{TS_CONFIG}', ${query_pos})");
+        // How many of the caller's terms this cue actually satisfies.
+        //
+        // `ts_rank` alone cannot answer that, and did not have to: scoring a
+        // cue against the all-term query gave every result the same number. A
+        // cue that satisfies one term of a three-term request can only ever
+        // score as one term out of three, so on a corpus where no cue holds all
+        // three - `dark root basin`, where "basin" appears nowhere - every row
+        // came back with an identical rank and the order was arbitrary. An
+        // integer count of satisfied terms is both the honest relevance signal
+        // and a stable sort key.
+        //
+        // Counted per lexeme rather than derived from the query tree, so it
+        // means the same thing whether the match is any-term or all-term, and
+        // so stopwords are already gone: `to_tsvector` drops them, leaving only
+        // the terms the caller can actually expect to see matched.
+        let matched_terms_expr = format!(
+            "(SELECT count(*) FROM unnest(tsvector_to_array(to_tsvector('{TS_CONFIG}', ${query_pos}))) \
+             AS q(lexeme) WHERE t.tsv @@ to_tsquery('{TS_CONFIG}', q.lexeme))"
+        );
+
+        // The rank and the headline both use the expression that decided the
+        // match, not the all-term query.
+        //
+        // Ranked against a query the row did not and could not satisfy, it
+        // reports a number no caller can act on; ranked against the one that
+        // matched, it is a prominence score, and `matched_terms` above is what
+        // says how relevant the row is. Headlined against the all-term query,
+        // `ts_headline` looks for a fragment holding every term, finds none,
+        // and falls back to the opening words - which is how a cue containing
+        // "root" was returned with a snippet that did not.
+        //
+        // Cover density rather than plain `ts_rank`: of the two, only it can
+        // tell two rows that matched the same number of terms apart, because
+        // `ts_rank` scores a match by the weight of the query items that hit
+        // and is therefore the same number on every row of a group - measured
+        // here, where all 497 results for `dark root basin` returned 1e-20.
+        // It is a tie-break and no more: neither float can rank two cues that
+        // contain the same words equally well, which is what `start_ms`
+        // settles last of all.
+        let rank_expr = match_expr.clone();
 
         if let Some(video_id) = &params.video_id {
             values.push(video_id.clone().into());
@@ -105,9 +141,27 @@ impl<'a> TranscriptsService<'a> {
         values.push((params.pagination.offset() as i64).into());
         let offset_pos = values.len();
 
+        // Relevance here means "how many of the caller's terms matched", so that leads
+        // the default order rather than the float. When something else is chosen it
+        // leads instead, with relevance as the tie-break, and `start_ms` after that -
+        // so that two calls asking for the same page get the same page in the same
+        // order rather than whatever the planner happened to return.
+        let relevance_leads = matches!(params.sort_by, TranscriptSortBy::Rank);
+        let order_by = format!(
+            "ORDER BY {}{} {} NULLS LAST, h.matched_terms DESC, h.\"rank\" DESC, h.start_ms ASC",
+            if relevance_leads {
+                "h.matched_terms DESC, "
+            } else {
+                ""
+            },
+            params.sort_by.as_order_by(),
+            order_direction(params.sort_desc),
+        );
+
         let list_sql = format!(
             "SELECT h.video_id, h.video_title, h.lang, h.source, h.cue_index, \
-             h.start_ms, h.end_ms, h.content, h.snippet, h.rank, h.published_at \
+             h.start_ms, h.end_ms, h.content, h.snippet, h.rank, h.matched_terms, \
+             h.published_at, h.view_count \
              FROM ( \
                SELECT t.video_id, \
                       v.title AS video_title, \
@@ -121,16 +175,16 @@ impl<'a> TranscriptsService<'a> {
                         {rank_expr}, \
                         'StartSel=», StopSel=«, MaxWords=24, MinWords=8, \
                          MaxFragments=2, FragmentDelimiter= … ') AS snippet, \
-                      ts_rank(t.tsv, {rank_expr}) AS rank, \
-                      v.published_at \
+                      ts_rank_cd(t.tsv, {rank_expr}) AS rank, \
+                      {matched_terms_expr} AS matched_terms, \
+                      v.published_at, \
+                      v.view_count \
                FROM public.video_transcripts t \
                JOIN public.videos v ON v.id = t.video_id \
                {where_clause} \
              ) h \
-             ORDER BY h.{} {} NULLS LAST, h.start_ms ASC \
+             {order_by} \
              LIMIT ${limit_pos} OFFSET ${offset_pos}",
-            params.sort_by.as_order_by(),
-            order_direction(params.sort_desc),
         );
 
         let count_sql = format!(

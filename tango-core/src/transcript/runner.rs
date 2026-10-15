@@ -49,7 +49,7 @@ use crate::services::youtube::subtitle_policy::{
 };
 use crate::services::youtube::ytdlp::YtdlpBackend;
 use crate::transcript::fetch::{fetch_caption, is_recoverable};
-use crate::transcript::{deduplicate_blocks, parse_vtt_cues};
+use crate::transcript::{deduplicate_blocks, deduplicate_cues, parse_vtt_cues};
 use crate::transcript_filter::TranscriptFilter;
 
 /// How far to let a run get before stopping, and what to ask for.
@@ -323,10 +323,20 @@ impl TranscriptRunner {
             None => self.rediscover(video_id, lang, source, report).await?,
         };
 
-        let cues = parse_vtt_cues(&vtt);
-        if cues.is_empty() {
+        // YouTube's captions roll, so the raw cues restate each other: roughly
+        // half of them say nothing the cue before them did not. The repetition
+        // is dropped here, before anything is stored, so a search does not come
+        // back with the same moment three times over.
+        let raw_cues = parse_vtt_cues(&vtt);
+        if raw_cues.is_empty() {
             anyhow::bail!("the caption file parsed to no cues");
         }
+        let cues = deduplicate_cues(&raw_cues);
+        if cues.is_empty() {
+            anyhow::bail!("the caption file held no cue with any words in it");
+        }
+        // Built from the cues that were stored, so the document and its cues
+        // cannot end up telling different stories.
         let document = deduplicate_blocks(&cues.iter().map(|c| c.text.clone()).collect::<Vec<_>>());
 
         let started = Instant::now();

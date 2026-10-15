@@ -172,6 +172,43 @@ that makes it a playlist rather than a set.
 **A search across a large transcript corpus is not instant.** Requests time out
 at 30 seconds rather than holding a connection open indefinitely.
 
+### `GET /transcripts/search`
+
+Every row is one cue, and every cue is searchable. Two fields say why a row is
+where it is:
+
+- **`matched_terms`** — how many of the query's terms this cue contains, stopwords
+  excluded. This is the relevance number, and `sort_by=rank` (the default) sorts on
+  it first.
+- **`rank`** — cover density from `ts_rank_cd`: how tightly the matched terms sit
+  together. A tie-break, and only a tie-break.
+
+They are separate because one float cannot carry the distinction. `dark root basin`
+returned 497 cues, none of which contained "basin" and none of which contained both
+"dark" and "root", so every row satisfied exactly one term and every row scored an
+identical `1e-20` — the old ordering was arbitrary, and a caller could not tell from
+the response that a one-of-three match had been returned at all. Reading
+`matched_terms` answers the question the score could not.
+
+`require_all` (default `false`) decides what counts as a hit: any term, or all of
+them in the same cue. It stays off by default because a cue is a sentence — asking
+one to hold three specific words finds almost nothing, and `require_all=true` on
+`dark root` returns 0 cues, since no cue in the sample holds both.
+
+`snippet` is built from the query that decided the match, so it always contains the
+highlighted term. Headlined against the all-term query it did not: `ts_headline`
+looks for a fragment holding every term, finds none in a one-of-three cue, and falls
+back to the opening words — which is how a cue containing "root" came back with a
+snippet that did not.
+
+Cues are stored deduplicated. YouTube's captions roll — each cue restates the whole
+of the one before it and appends the words just spoken — so the raw rows put every
+phrase in the transcript two or three times over, at two or three positions. What is
+stored is one row per thing actually said, starting where the previous row ended. On
+the 40-video sample that took 193,495 rows to 97,433, and a cue count is now a count
+of moments rather than of caption events. Re-fetch transcripts to apply it to rows
+already stored (`tango-rs transcript <channel> --limit N`, without `--skip-existing`).
+
 ## Configuration
 
 | Variable | Default | Notes |

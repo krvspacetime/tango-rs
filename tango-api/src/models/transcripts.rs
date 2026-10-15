@@ -92,7 +92,22 @@ pub struct TranscriptCue {
     pub end_ms: i32,
     pub content: String,
     pub snippet: String,
+    /// Full-text prominence of the match: how tightly the matched terms sit
+    /// together, as `ts_rank_cd` scores it.
+    ///
+    /// Kept, but no longer the relevance signal on its own: it is small, it is
+    /// relative to the query rather than absolute, and it is the same number on
+    /// every row that matched the same number of terms. Read `matched_terms`
+    /// first and use this to break a tie.
     pub rank: f32,
+    /// How many of the query's terms this cue actually contains.
+    ///
+    /// The honest relevance number, and what the default order sorts on. A cue
+    /// satisfying two of three terms is a better answer than one satisfying
+    /// one, which a single float does not distinguish when every row scores the
+    /// same. Stopwords are not counted, so this is out of the terms the caller
+    /// can expect to see matched.
+    pub matched_terms: i64,
     pub published_at: Option<DateTime<Utc>>,
     /// A ready-to-open link that seeks to this cue.
     pub url: String,
@@ -118,6 +133,7 @@ impl TranscriptCue {
             content: row.try_get("", "content")?,
             snippet: row.try_get("", "snippet")?,
             rank: row.try_get("", "rank")?,
+            matched_terms: row.try_get("", "matched_terms")?,
             published_at: row.try_get("", "published_at")?,
         })
     }
@@ -169,15 +185,22 @@ pub enum TranscriptSortBy {
 }
 
 impl TranscriptSortBy {
-    /// Qualified with the table alias, because `rank` and `start_ms` exist in
-    /// more than one table in the join below - and `rank` in particular is
-    /// parsed as the window function rather than the alias in some positions.
+    /// A bare column name of the derived table the results are sorted in.
+    ///
+    /// Bare, and unqualified, because that is what has to be referenced there:
+    /// the sort is applied to the subquery that projected `t.*` and `v.*` into
+    /// one flat row, and inside it there is no `t` and no `v` left. Emitting
+    /// `t.start_ms` or `v.published_at` produced `h.t.start_ms`, which is not
+    /// valid SQL - so every sort key except `rank` failed outright.
+    ///
+    /// `rank` is quoted, because it is a reserved word in some positions and is
+    /// parsed as the window function rather than the alias without it.
     pub fn as_order_by(&self) -> &'static str {
         match self {
-            TranscriptSortBy::Rank => "rank",
-            TranscriptSortBy::PublishedAt => "v.published_at",
-            TranscriptSortBy::ViewCount => "v.view_count",
-            TranscriptSortBy::StartMs => "t.start_ms",
+            TranscriptSortBy::Rank => "\"rank\"",
+            TranscriptSortBy::PublishedAt => "published_at",
+            TranscriptSortBy::ViewCount => "view_count",
+            TranscriptSortBy::StartMs => "start_ms",
         }
     }
 }
