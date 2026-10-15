@@ -139,6 +139,36 @@ rows were not. The header comment in `dedup.rs` records why that used to be
 deliberate ("keep the repetition so a match maps to an exact `start_ms`") and why
 that reasoning was wrong (the repeated cues have no timing information).
 
+### 5.1 The dedup is a port, and the reference has since found a bug in it
+
+`dedup.rs` is a Rust port of `yt_subs/cleaner/dedup.py` in
+<https://github.com/krvspacetime/yt-subs>. That project fixed a bug in its own
+matcher after we ported it, and we inherited it: a word that sanitizes to nothing
+(`...`, `--`, or YouTube's `[ __ ]` redaction, whose three tokens are all empty)
+compared equal to any other such word, so two *unrelated* cues sharing a leading
+empty key matched wholesale and one was silently deleted — `["... one two",
+"-- one two"]` deduplicated to `"one two"`.
+
+Fixed in `3a0941a` by requiring both sides of a matched pair to be non-empty.
+On this corpus it recovered **1,322 cues** that were not restatements and
+preserved **2,509** `[ __ ]` markers the old matcher had stripped out
+(redaction-bearing cues: 1,330 → 3,839; total cues 97,433 → 98,755). If you are
+reviewing the matcher, that test suite is the reference.
+
+Two things that project does **not** have, which is why §6 and §8 have no
+precedent there: its `clean_cues()` returns a single plain-text string and it
+never keeps per-cue rows, timestamps, or an index. Its deduplication is for
+producing readable prose — the equivalent of our `video_transcript_documents`
+body, which we already had. The cue-level deduplication in §5, and therefore all
+of the search design in §6–§8, is ours alone.
+
+Worth knowing if we ever add caption formats: their suite documents a hazard for
+cue-level dedup. Their `srv2` format emits word-by-word elements, and their test
+`test_srv2_keeps_repeated_words_inside_a_line` exists because reading each
+element as its own cue yields single-word blocks — and deduplicating those against
+the running tail "deletes every genuine repetition". YouTube VTT is line-based,
+so we are safe today; a word-per-cue format would not be.
+
 ## 6. The consequence nobody designed for: a cue is a delta, not a sentence
 
 After deduplication, **a stored cue is only the words new since the previous
