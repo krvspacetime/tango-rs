@@ -27,10 +27,18 @@ curl "http://127.0.0.1:3000/search?q=spider+web"
 
 ## Search
 
-Searches videos, playlists and transcripts from the database. It calls the same
-function `tango-rs search` calls, with the same parameters, so a result ranks
-identically in both — a request answered here and the same request answered by
-the CLI are one query, not two implementations of one.
+Searches videos and playlists by their **metadata** — title, description and
+tags. It calls the same function `tango-rs search` calls, with the same
+parameters, so a result ranks identically in both — a request answered here and
+the same request answered by the CLI are one query, not two implementations of
+one.
+
+**Transcripts are not searched here.** They have their own endpoint,
+[`GET /transcripts/search`](#get-transcriptssearch), because they are a separate
+body of text that answers a different question — *where was this said* — and
+because whether a video was findable by what was said in it used to depend on
+which videos happened to have been fetched. `in=transcript` is refused like any
+other unknown field.
 
 ```powershell
 curl "http://127.0.0.1:3000/search?q=spider+web"
@@ -44,7 +52,7 @@ curl "http://127.0.0.1:3000/search?q=spider&channel=UCHnyfMqiRRG1u-2MsSQLbXA&pag
 | Parameter | Default | Notes |
 | --- | --- | --- |
 | `q` | — | Required. `"quoted phrases"`, `OR`, and `-negation`. 3–100 characters |
-| `in` | `title,description,tags,transcript` | Comma separated. Which text may match |
+| `in` | `title,description,tags` | Comma separated. Which metadata may match. `transcript` is not accepted |
 | `substring` | `false` | Literal matching over `in`, skipping the text index |
 | `sort_by` | `relevance` | `relevance`, `published_at`, `title` |
 | `desc` | `true` | Descending. Meaningless for `relevance` |
@@ -57,7 +65,7 @@ curl "http://127.0.0.1:3000/search?q=spider&channel=UCHnyfMqiRRG1u-2MsSQLbXA&pag
 
 `sort_by` takes three keys. **`relevance` is the default and is not a plain score
 sort** — it is the tier ordering described below: a title match above a fuzzy
-title match, a fuzzy match above a transcript hit.
+title match.
 
 Sorting by `published_at` or `title` **discards the tier ordering entirely**. That
 is what the request means — "the newest of whatever matched" rather than "the
@@ -97,18 +105,21 @@ field.
 Three fields describe the match, and a client that wants to explain a result to
 a person needs all three:
 
-- **`matched_by`** — how: `fts`, `fuzzy`, `substring` or `transcript`.
-- **`matched_field`** — where: `title`, `description`, `tags` or `transcript`.
+- **`matched_by`** — how: `fts`, `fuzzy` or `substring`.
+- **`matched_field`** — where: `title`, `description` or `tags`.
   Null only for a fuzzy hit, which only ever looks at titles.
-- **`match_tier`** — how strong: `2` full text, `1` fuzzy title, `0` transcript.
+- **`match_tier`** — how strong: `2` full text, `1` fuzzy title. `0` was a
+  transcript hit; it is no longer produced, and the numbering is deliberately
+  unchanged so stored values and clients comparing against it keep working.
 
 They are separate because they answer separate questions. A description-only hit
 is a weaker finding than a title hit about the same words, which is why the
 field orders ahead of the score, and why a video whose title and description
 both match is one result reporting its title.
 
-`url` seeks: a transcript hit carries `start_ms` and the link has `&t=`, so
-clicking a result opens the moment rather than the video.
+`start_ms` is still on the response and is now always `null`, for the same
+compatibility reason. Click-to-seek moved to `/transcripts/search`, where every
+row is a moment and the position is the point rather than an occasional extra.
 
 ### `total` is exact
 
@@ -129,8 +140,25 @@ matched by full text also matched by trigram. On a corpus of 8,748 videos,
 
 **`in` refuses a field it does not know.** A misspelled field is a `400` with
 the valid list, not a silently narrower search — a narrower search that finds
-nothing is indistinguishable from a query with no matches. `desc`, `tag` and
-`transcripts` are accepted spellings.
+nothing is indistinguishable from a query with no matches. `desc` and `tag` are
+accepted spellings; `transcript` and `transcripts` are not, and are refused like
+any other unknown field rather than ignored.
+
+**Transcripts left this endpoint in migration 0020.** `in=transcript` used to
+select a tier that searched `video_transcript_documents`, which made two things
+true that should not have been. Whether a query could find a video by what was
+*said* in it depended on which videos happened to have been fetched — 40 of
+8,748 on the dev corpus — so the same query returned different results as
+fetching progressed. And it ranked its seek position differently from
+`/transcripts/search`, so the two endpoints could point the same video at two
+different moments. `/transcripts/search` is now the only thing that searches a
+transcript; the query behind it is `search_transcripts()` in the database rather
+than a string built per request.
+
+What that costs: `?q=root+canal` returns five videos on the dev corpus and all
+five are findable *only* in their transcripts, so `/search` now returns nothing
+for it. They are still one request away —
+`/transcripts/search?q=root+canal` — which is the point of the split.
 
 **Unknown query parameters are a `400`, not silence.** `?q=spider&sor_by=published_at`
 is rejected naming both the parameter you sent and the ones that exist, rather

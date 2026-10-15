@@ -36,36 +36,36 @@ goal at all.
 
 Roughly 8,700 harvested videos, 40 of which have transcripts (§4).
 
-## 3. There are two transcript search implementations, and they disagree
+## 3. One transcript search, and how it is reached
 
-This is worth knowing before you change anything, because "the" transcript
-search is ambiguous.
+There used to be two implementations of this question. **There is now one.**
 
-| | **A. `GET /transcripts/search`** | **B. `GET /search`, `tango-rs search`** |
-| --- | --- | --- |
-| Granularity | one row per matching cue | one row per video, tiers |
-| Implementation | SQL string built in Rust, sent per request | SQL functions installed by migrations |
-| Entry point | `tango-api/src/services/transcripts.rs:44` | `search_content` / `search_all_hits` / `search_content_count` |
-| Which cue is "best" | `matched_terms DESC, rank DESC, start_ms ASC` | `ORDER BY (c.tsv @@ v_query) DESC, c.start_ms ASC` |
-| API-level post-processing | none | tier dedup inside `search_all_hits` |
+Migration 0020 removed the transcript tier from `search_all_hits` and added
+`search_transcripts` / `count_transcripts`, so `/transcripts/search` calls those
+and `/search` cannot reach a transcript at all. Three things motivated it, and
+they are worth stating because two of them are properties of the *result*, not
+of the code:
 
-**A is plain SQL, no RPC.** `query_all_raw` against
-`public.video_transcripts JOIN public.videos`; the service builds the statement
-with `format!`, binds every value as `$1…$n`, and interpolates only a sort column
-name from a closed enum. Rows are mapped 1:1 into the response struct; the only
-value computed in Rust is the seek URL. Page and `count(*)` are issued
-concurrently with `tokio::join!`.
+- Whether a query could find a video by what was said in it depended on which
+  videos happened to have been fetched. On the dev corpus that is 40 of 8,748,
+  so the same query returned different results as fetching progressed.
+- The two endpoints disagreed about position. `search_all_hits` chose a seek
+  offset with `ORDER BY (c.tsv @@ v_query) DESC, ts_rank(c.tsv, v_broad) DESC,
+  start_ms`; `/transcripts/search` ranked by `matched_terms DESC, rank DESC,
+  start_ms`. For a multi-term query those can point the same video at two
+  different moments.
+- `/transcripts/search` assembled that query as a `format!` in the service layer,
+  which put the whole of transcript search in a string no test could reach.
 
-**B is the RPC path** — the functions live in migrations
-`tango-core/src/migration/m20260101_0011_search_transcripts.rs`,
-`…_0012_transcript_seek_position.rs`, `…_0014_search_count.rs`,
-`…_0018_search_fields.rs`. It picks one `start_ms` per video with
-`ORDER BY (c.tsv @@ v_query) DESC, c.start_ms ASC` — i.e. prefer a cue holding
-every term, else the earliest.
+What was given up: `?q=root+canal` returns five videos on the dev corpus and all
+five are findable only in their transcripts, so `/search` now returns nothing for
+it. They remain one request away.
 
-So "prefer the cue that matched everything" exists in B and a different rule
-exists in A, and neither consults the other. Making B delegate to A's logic (or
-to whatever replaces it) is an open question — §10.3.
+What remains a genuine question for you: `search_all_hits` is still one function
+reached through `search_content` for the page and `search_content_count` for the
+total, and that duplication is deliberate but not free. Whether the transcript
+side should follow the same shape — one `search_transcripts` and one
+`count_transcripts` — it does; whether that is the right shape at all is §10.
 
 ## 4. Data model
 
@@ -447,15 +447,15 @@ times"), which is the dedup + ranking + sort-key fix described above.
 | `tango-core/src/services/db.rs` | `save_transcript`; cue inserts are batched at 1,000 rows to stay under sqlx's 65,535 bind-parameter limit. |
 | `tango-core/src/entities/transcript.rs` | Entity mapping for the cue table. |
 
-**The other search path (path B)** — the cue-selection logic to reconcile with A
+**The metadata search, for contrast** — no transcript tier since 0020
 
 | File | Why |
 | --- | --- |
-| `tango-core/src/migration/m20260101_0011_search_transcripts.rs` | Adds the transcript tier to `search_content`/`search_all_hits`. |
-| `tango-core/src/migration/m20260101_0012_transcript_seek_position.rs` | How `start_ms` is chosen: `ORDER BY (c.tsv @@ v_query) DESC, c.start_ms ASC`. |
-| `tango-core/src/migration/m20260101_0018_search_fields.rs` | Latest change to those functions; the field-ordering work. |
-| `tango-core/src/search.rs` | Rust-side models for the RPC path's results. |
-| `tango-core/src/transcript_filter.rs` | How stored availability gates a fetch. |
+| `tango-core/src/migration/m20260101_0020_search_metadata_only.rs` + `sql/0020_search_metadata_only.sql` | Removes the transcript tier from `search_all_hits`; adds `search_transcripts` and `count_transcripts`. Start here for the current shape. |
+| `tango-core/src/migration/m20260101_0011_search_transcripts.rs` | Added the tier that 0020 removes. Kept because its header explains *why* it was separate — worth reading before adding one back. |
+| `tango-core/src/migration/m20260101_0019_search_sort.rs` | The version 0020 derives from; the tier ordering and guarded-CASE sort keys come from here. |
+| `tango-core/src/search.rs` | `SEARCH_FIELDS`, `parse_search_fields`, and the `SearchHit` models. |
+| `tango-api/src/services/transcripts.rs` | Two function calls and no SQL. The only SQL left in the file is the single-video transcript lookup. |
 
 **Schema**
 
@@ -469,4 +469,4 @@ times"), which is the dedup + ranking + sort-key fix described above.
 - `docs/api.md` — endpoint contract; the `/transcripts/search` section documents
   `matched_terms`, `require_all` and the deduplicated cue storage.
 - `docs/commands.md` — the `transcript` command, and §"transcript hits" which
-  documents path B's cue-picking rules.
+  documents the metadata search's field list.

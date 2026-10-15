@@ -126,7 +126,15 @@ impl std::str::FromStr for SearchSort {
 }
 
 /// Every field a search can be pointed at, in the order the help lists them.
-pub const SEARCH_FIELDS: [&str; 4] = ["title", "description", "tags", "transcript"];
+/// The text `search` may match, in the order they are ranked.
+///
+/// Metadata only. Transcripts are not here: they are a separate body of text
+/// with their own endpoint (`/transcripts/search`, `search_transcripts()`),
+/// their own ranking and their own seek positions. Leaving them reachable from
+/// `in` made a result depend on which videos happened to have been fetched -
+/// 40 of 8,748 on the dev corpus - which is not a property a search should
+/// have.
+pub const SEARCH_FIELDS: [&str; 3] = ["title", "description", "tags"];
 
 /// The text search configuration the generated tsvector columns are built with.
 ///
@@ -202,9 +210,13 @@ pub fn validate_query(raw: &str) -> Result<String, InvalidQuery> {
 /// Parses `--in` into the list the database takes.
 ///
 /// A comma-separated list rather than a repeated flag, so it reads the same in
-/// a shell as in a URL. Aliases exist because `desc` is what people type and
-/// `transcripts` is the plural the rest of the CLI uses; the database is given
-/// the canonical name, so it never has to know either.
+/// a shell as in a URL. Aliases exist because `desc` is what people type; the
+/// database is given the canonical name, so it never has to know either.
+///
+/// `transcript` and `transcripts` are no longer accepted here and are refused
+/// like any other unknown field, naming the three that are. Silently ignoring
+/// them would leave `?in=title,transcript` searching titles and looking like a
+/// query with no matches.
 ///
 /// An unknown field is refused rather than ignored. A field this search does
 /// not understand is a typo, and a typo that silently narrows the result set
@@ -226,7 +238,6 @@ pub fn parse_search_fields(raw: Option<&str>) -> anyhow::Result<Vec<String>> {
             "title" | "titles" => "title",
             "description" | "desc" | "descriptions" => "description",
             "tags" | "tag" => "tags",
-            "transcript" | "transcripts" => "transcript",
             other => anyhow::bail!(
                 "unknown search field {other:?}. Expected a comma-separated list of: {}",
                 SEARCH_FIELDS.join(", ")
@@ -487,13 +498,24 @@ mod tests {
 
     #[test]
     fn aliases_resolve_to_the_canonical_name() {
-        // `desc` is what people type and `transcripts` is the plural the rest
-        // of the CLI uses. The database only ever sees the canonical name, so
-        // it does not have to know either spelling.
+        // `desc` is what people type. The database only ever sees the canonical
+        // name, so it does not have to know either spelling.
         assert_eq!(
-            parse_search_fields(Some("titles,desc,tag,transcripts")).unwrap(),
-            vec!["title", "description", "tags", "transcript"]
+            parse_search_fields(Some("titles,desc,tag")).unwrap(),
+            vec!["title", "description", "tags"]
         );
+    }
+
+    #[test]
+    fn transcripts_are_refused_as_a_field() {
+        // Transcripts moved to their own endpoint. Refusing the word is the
+        // point: ignoring it would leave `?in=title,transcript` searching
+        // titles and reporting no matches, which reads as "nothing says this"
+        // rather than "you asked the wrong endpoint".
+        let err = parse_search_fields(Some("title,transcript")).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("transcript"), "{message}");
+        assert!(message.contains("title, description, tags"), "{message}");
     }
 
     #[test]
@@ -511,10 +533,7 @@ mod tests {
         let err = parse_search_fields(Some("title,descriptionsss")).unwrap_err();
         let message = err.to_string();
         assert!(message.contains("descriptionsss"), "{message}");
-        assert!(
-            message.contains("title, description, tags, transcript"),
-            "{message}"
-        );
+        assert!(message.contains("title, description, tags"), "{message}");
     }
 
     #[test]

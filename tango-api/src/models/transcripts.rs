@@ -185,19 +185,16 @@ pub enum TranscriptSortBy {
 }
 
 impl TranscriptSortBy {
-    /// A bare column name of the derived table the results are sorted in.
+    /// The sort key as `search_transcripts` expects it.
     ///
-    /// Bare, and unqualified, because that is what has to be referenced there:
-    /// the sort is applied to the subquery that projected `t.*` and `v.*` into
-    /// one flat row, and inside it there is no `t` and no `v` left. Emitting
-    /// `t.start_ms` or `v.published_at` produced `h.t.start_ms`, which is not
-    /// valid SQL - so every sort key except `rank` failed outright.
-    ///
-    /// `rank` is quoted, because it is a reserved word in some positions and is
-    /// parsed as the window function rather than the alias without it.
-    pub fn as_order_by(&self) -> &'static str {
+    /// A value, never SQL: the function resolves the key through guarded CASE
+    /// arms and raises on anything it does not recognise, so this cannot become
+    /// part of a query even if it were attacker-controlled. It is a closed enum
+    /// here, which makes the raise unreachable - the same belt and braces the
+    /// other search endpoints use for the same reason.
+    pub fn as_column(&self) -> &'static str {
         match self {
-            TranscriptSortBy::Rank => "\"rank\"",
+            TranscriptSortBy::Rank => "rank",
             TranscriptSortBy::PublishedAt => "published_at",
             TranscriptSortBy::ViewCount => "view_count",
             TranscriptSortBy::StartMs => "start_ms",

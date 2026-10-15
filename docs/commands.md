@@ -551,8 +551,19 @@ snapshotted.
 
 ## search
 
-Searches everything harvested — videos, playlists, and transcripts — from the
+Searches video and playlist metadata — title, description and tags — from the
 database. There is no API involved.
+
+Transcripts are **not** searched by this command. They used to be, through
+`--in transcript`, and migration 0020 removed that: whether a video was findable
+by what was *said* in it depended on which videos happened to have been fetched,
+and this command ranked a seek position differently from
+`GET /transcripts/search`, so the two could disagree about the same video.
+
+**That leaves the CLI without transcript search.** `GET /transcripts/search` and
+the `search_transcripts()` function behind it are the only way in, and no
+`tango-rs` subcommand calls them yet. See the open item at the end of this
+section.
 
 ```powershell
 cargo run -- search "spider web"
@@ -579,7 +590,7 @@ the description or the tags.
 | `<query>` | — | Supports `"quoted phrases"`, `OR`, and `-negation` |
 | `--limit` | `20` | Results per page |
 | `--page` | `1` | One-based |
-| `--in <fields>` | all four | Comma separated: `title`, `description`, `tags`, `transcript` |
+| `--in <fields>` | all three | Comma separated: `title`, `description`, `tags` |
 | `--substring` | off | Literal matching over `--in`, skipping full-text search |
 | `--sort-by <key>` | `relevance` | `relevance`, `published_at`, `title` |
 | `--asc` | off | Oldest first. Only means anything with `--sort-by published_at` |
@@ -596,10 +607,10 @@ the description or the tags.
 
 ### Which text a search reads
 
-`--in` chooses it, and both defaults to all four fields:
+`--in` chooses it, and both default to all three:
 
 ```powershell
-# Title and description only. The usual "not transcripts" spelling.
+# Title and description only.
 cargo run -- search "spider web" --in title,description
 
 # Tags, which nothing else can reach.
@@ -614,9 +625,10 @@ collapsed. An unknown field is **refused**, not ignored: a misspelled field that
 quietly narrowed the search would be indistinguishable from a query that
 matched nothing.
 
-Transcripts are in the list rather than behind a flag because it is the same
-question asked once. `--no-fuzzy` still does not drop them — they are real
-full-text and precise — so excluding them means naming the fields you want.
+`transcript` is not a field. It was, until migration 0020, and leaving it
+reachable made a result depend on which videos happened to have been fetched.
+It is refused like any other unknown field, so `--in title,transcript` names
+what it expected instead of quietly searching titles and reporting nothing.
 
 The API takes the same two parameters, spelled the same way:
 `?in=title,description` and `?substring=true`. A bad field is a `400`, not a
@@ -656,7 +668,7 @@ page sorted afterwards would be the page relevance already chose, reordered.
 seen in the rows themselves.
 
 
-### Three tiers
+### Two tiers
 
 Results come back in tiers, strongest first, and paging is by
 `search_content`, which draws from `search_all_hits`. What matches and in what
@@ -666,7 +678,7 @@ function, so a total and a page cannot disagree.
 Within the full-text tier the **strongest matching field wins**, so a video is
 one result rather than one per field, and `matched_field` says where the term
 was found. A title match always outranks a description match, which outranks a
-tags match — a claim you can state in one sentence, and a change from the
+tags match - a claim you can state in one sentence, and a change from the
 weighted `ts_rank` this replaced, where a description with four matches could
 outrank a title with one.
 
@@ -677,78 +689,43 @@ outrank a title with one.
 | 2 | `fts` | `tags` | `ts_rank` over `tags_fts` |
 | 2 | `substring` | `title` / `description` / `tags` | `--substring` literal match over `--in` |
 | 1 | `fuzzy` | `title` | `strict_word_similarity` over the trigram-indexed title |
-| 0 | `transcript` | `transcript` | `ts_rank` over the transcript document's generated `tsv` |
 
-Transcripts get their own tier rather than a lower `score` because they are
-weaker evidence of a *different kind*. A title match says the video is **about**
-X; a transcript match says X was **said** somewhere in ninety minutes, which
-might be an aside. Merging them onto one numeric scale would let a lucky phrase
-in a long transcript outrank a precise title match.
+There was a third tier, `0`/`transcript`, until migration 0020. The row is kept
+out of the table rather than left in with a strikethrough because it cannot be
+produced; the *numbering* is kept unchanged so a stored `match_tier` or a script
+comparing against 0 and 2 still means what it did. See
+`GET /transcripts/search` for what replaced it.
 
 A video never appears twice in one result set, whichever fields are in `--in`.
-Each weaker tier suppresses itself against every stronger one — a video whose
-metadata matched is not also a transcript hit, and is not also a fuzzy hit.
+Each weaker tier suppresses itself against every stronger one - a video whose
+title matched is not also a fuzzy hit.
 
 That last suppression was **missing for the title** until migration 0019, and it
 was not a small thing: `Spider-Man` tokenises to both `spider-man` and `spider`,
 so most titles that matched by full text also matched by trigram, and each came
 back twice. Measured on this corpus, `--in title` for `spider` returned **78 rows
-for 41 distinct videos** — so nearly half of every title search was a duplicate,
-`total` counted them, and pages were half empty. It was easy to miss under
-relevance ordering, where the two copies land in different tiers and can be far
-apart; sorting by date put them side by side and made it obvious.
+for 41 distinct videos**. Both copies were real hits; the tier ordering put them
+in different tiers and could not stop them appearing on the same page.
 
-
-### `--no-fuzzy` does not drop transcripts
+### `--no-fuzzy` asks for exactness, not speed
 
 Fuzzy matching is trigram similarity over whole words in a title and tolerates
-typos; transcript matching is real full-text and is exact. `--no-fuzzy` asks for
-precision, and throwing the precise tier away with the tolerant one would not be
-that. Excluding transcripts is `in=title,description,tags` — or any list without
-`transcript` in it.
+typos. `--no-fuzzy` drops it for the precise full-text answer. It has never had
+any effect on transcripts, and it never will now that they are a separate
+endpoint with no fuzzy tier of their own.
 
-### Transcript hits carry a position
+### Where transcript hits went
 
-`start_ms` is the best matching cue's offset, and `reference()` turns it into a
-`&t=` link that seeks there. `--json` exposes it as a field. It is `null` for
-anything that is not a transcript.
+`start_ms` is always `null` here, and always was `null` for anything that was not
+a transcript hit. Transcript hits themselves stopped being produced by this
+command in migration 0020, so `start_ms` and the `&t=` seek it fed are now
+reserved rather than used. Both stay in the output on purpose: a client reading
+`match_tier` or `start_ms` keeps working.
 
-Which cue gets picked, and it is not a single rule:
-
-- A cue containing **every** term in the query is preferred.
-- Failing that, a cue containing **any** of them, ranked by how many.
-- Failing that, no position at all.
-
-The second rule exists because the two questions are different. A document
-matches when its words appear somewhere across ninety minutes, but a cue is a
-sentence or two and rarely contains all of them — so before this, multi-word
-queries matched a document and returned no link:
-
-```text
-search "escalation"   ->  at 31:10        (one term, many matching cues)
-search "fog machine"  ->  (no position)   (no cue held both)
-```
-
-Which documents match is still AND. Only where the link points is loosened, and
-only as far as the first rule cannot answer.
-
-Ties among equally good cues are broken by position, so the **earliest** one
-wins — the first time the thing was said.
-
-One row is returned per `(video, language, source)`, so a video with both a
-manual and an auto English transcript appears twice. That is correct: they are
-different text, and comparing them needs both.
-
-Note that the `tsv` columns are generated with a fixed `'english'`
-configuration, so `--lang` cannot be honoured for transcripts.
-
-The original sorted all four branches by a single `rank`, but `ts_rank` lands
-around 0.03–0.15 for a typical single-term query while `similarity` was
-thresholded at 0.3 — so fuzzy matches sorted *above* genuine full-text ones
-almost every time, which is the opposite of what the `NOT (... @@ ...)` guards
-were clearly there to achieve. The column is `score`, not `rank`, because
-PostgreSQL parses `rank` in a `UNION`'s `ORDER BY` as the window function and
-rejects it.
+What replaced them is `GET /transcripts/search`, backed by the
+`search_transcripts()` function. Every row there is a moment with a position, and
+the ranking is `matched_terms` first - how many of your terms the row contains -
+then cover density, then position. `tango-rs` has no subcommand that calls it yet.
 
 ### The fuzzy tier matches whole words
 
@@ -1138,9 +1115,14 @@ FROM video_transcript_documents
 WHERE tsv @@ plainto_tsquery('english', 'air between balloons');
 ```
 
-`tango-rs search` does **not** cover transcripts yet. The `tsv` columns and
-their GIN indexes exist and work; what is missing is folding transcripts into
-`search_content` and deciding how a transcript hit ranks against a title match.
+`tango-rs search` no longer covers transcripts — that is deliberate, not missing.
+They are searched by `GET /transcripts/search`, backed by `search_transcripts()`,
+which ranks by `matched_terms` and carries a position on every row. What is
+genuinely missing is a `tango-rs` subcommand that calls it, so from a terminal
+the transcripts are reachable only with `psql` or through the API. Adding one is
+a small job now that the query is a function call rather than a string: it would
+be `db.rpc`-equivalent plumbing plus a `TranscriptSearchParams` and a
+`search-transcripts` subcommand mirroring `search`.
 
 The `tsv` columns use a fixed `'english'` configuration, because a generated
 column cannot take a runtime parameter. `--match-mode` is unrelated to this; the
