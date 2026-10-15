@@ -9,6 +9,7 @@ use crate::services::videos::{
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GetVideosParams {
     pub page: Option<u32>,
     pub page_size: Option<u32>,

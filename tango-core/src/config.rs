@@ -1,4 +1,4 @@
-use crate::constants::{DEFAULT_DB_HOST, DEFAULT_YTDLP};
+use crate::constants::DEFAULT_YTDLP;
 use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
 
@@ -107,9 +107,9 @@ fn load_env() {
 
 /// Resolves the connection string, and which profile it came from.
 ///
-/// A profile is a name for a database, resolved by convention rather than a
-/// config file: `--profile staging` reads `DB_URL_STAGING`, uppercased. With no
-/// profile it is the existing `DB_URL` / `DB_*` behaviour, unchanged.
+/// `DB_URL`, and nothing else. A profile is a name for a database resolved by
+/// convention rather than a config file: `--profile staging` reads
+/// `DB_URL_STAGING`, uppercased.
 ///
 /// A convention rather than a `tango-rs.yaml` on purpose. The only thing that
 /// differs between environments is the connection string, so a config file
@@ -121,6 +121,13 @@ fn load_env() {
 /// command talks to; it does not copy anything between them. To put data in a
 /// second environment, harvest once and point the same code at it - or use
 /// `pg_dump`, which is the right tool and needs nothing from this project.
+///
+/// The individual `DB_USERNAME` / `DB_PASSWORD` / `DB_HOST` / `DB_NAME` /
+/// `DB_PORT` / `DB_SSLMODE` settings are gone. They assembled a URL out of parts
+/// that a managed provider - which is what most people here are using - cannot
+/// be configured with, because it needs `?sslmode=require` on the end and there
+/// was nowhere to put it except the URL itself. Two ways to say the same thing
+/// meant two things to document, and a URL is what every provider hands you.
 fn resolve_db_url(profile: Option<&str>) -> Result<(String, Option<String>)> {
     if let Some(name) = profile {
         let key = format!("DB_URL_{}", name.to_uppercase().replace('-', "_"));
@@ -134,82 +141,18 @@ fn resolve_db_url(profile: Option<&str>) -> Result<(String, Option<String>)> {
         };
     }
 
-    let db_username = std::env::var("DB_USERNAME").unwrap_or_default();
-    let db_password = std::env::var("DB_PASSWORD").ok();
-    let db_name = std::env::var("DB_NAME").unwrap_or_default();
-    let db_host = std::env::var("DB_HOST").unwrap_or_else(|_| DEFAULT_DB_HOST.to_string());
-    let db_port = std::env::var("DB_PORT")
-        .ok()
-        .map(|p| p.parse())
-        .transpose()?;
-
-    // Ignored when DB_URL is set: a full URL carries its own parameters.
-    let db_sslmode = match std::env::var("DB_SSLMODE") {
-        Ok(mode) => {
-            let mode = mode.trim().to_lowercase();
-            // Validated because a typo here fails as a connection error deep in
-            // sqlx, where the cause is not obvious.
-            const VALID: [&str; 5] = ["disable", "allow", "prefer", "require", "verify-ca"];
-            anyhow::ensure!(
-                VALID.contains(&mode.as_str()),
-                "DB_SSLMODE={mode} is not a valid libpq sslmode. Use one of: {}",
-                VALID.join(", ")
-            );
-            Some(mode)
-        }
-        Err(_) => None,
-    };
-
     match std::env::var("DB_URL") {
-        Ok(url) => Ok((url, None)),
-        Err(_) => {
-            anyhow::ensure!(!db_username.is_empty(), "Missing DB_USERNAME");
-            anyhow::ensure!(!db_name.is_empty(), "Missing DB_NAME");
-            Ok((
-                build_db_url(
-                    &db_username,
-                    db_password.as_deref(),
-                    &db_host,
-                    db_port,
-                    &db_name,
-                    db_sslmode.as_deref(),
-                ),
-                None,
-            ))
-        }
+        Ok(url) if !url.trim().is_empty() => Ok((url, None)),
+        // Named as one setting, because that is what is missing. Listing the
+        // five that used to work would be telling someone to set things that no
+        // longer do anything.
+        _ => Err(anyhow!(
+            "DB_URL is not set. It is the whole connection string, e.g. \
+             postgresql://user:password@host:5432/database?sslmode=require — \
+             which is what your provider gives you."
+        )),
     }
 }
-
-fn build_db_url(
-    username: &str,
-    password: Option<&str>,
-    host: &str,
-    port: Option<u16>,
-    database: &str,
-    sslmode: Option<&str>,
-) -> String {
-    let auth = match password {
-        Some(password) => format!("{username}:{password}"),
-        None => username.to_string(),
-    };
-
-    let host = match port {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
-    };
-
-    let mut url = format!("postgresql://{auth}@{host}/{database}");
-
-    // Managed Postgres - Aiven, Neon, Supabase, RDS, Fly, Railway - refuses
-    // plaintext connections, and the individual DB_* settings have no other way
-    // to say so. Without this the only option was pasting a full DB_URL.
-    if let Some(mode) = sslmode {
-        url.push_str(&format!("?sslmode={mode}"));
-    }
-
-    url
-}
-
 fn resolve_ytdlp() -> Result<PathBuf> {
     let path =
         PathBuf::from(std::env::var("YTDLP_PATH").unwrap_or_else(|_| DEFAULT_YTDLP.to_string()));
@@ -227,53 +170,4 @@ fn resolve_ytdlp() -> Result<PathBuf> {
     );
 
     Ok(resolved)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::build_db_url;
-
-    #[test]
-    fn builds_a_plain_url_from_individual_settings() {
-        let url = build_db_url(
-            "tango",
-            Some("secret"),
-            "localhost",
-            Some(5432),
-            "tango",
-            None,
-        );
-        assert_eq!(url, "postgresql://tango:secret@localhost:5432/tango");
-    }
-
-    #[test]
-    fn appends_sslmode_for_managed_postgres() {
-        // Aiven, Neon, Supabase and RDS all refuse plaintext. Without this the
-        // only way to say so was pasting a whole DB_URL.
-        let url = build_db_url(
-            "tango",
-            Some("secret"),
-            "pg.example.com",
-            Some(12345),
-            "tango",
-            Some("require"),
-        );
-        assert_eq!(
-            url,
-            "postgresql://tango:secret@pg.example.com:12345/tango?sslmode=require"
-        );
-    }
-
-    #[test]
-    fn omits_the_port_when_unset() {
-        let url = build_db_url("tango", Some("secret"), "localhost", None, "tango", None);
-        assert_eq!(url, "postgresql://tango:secret@localhost/tango");
-    }
-
-    #[test]
-    fn omits_the_password_when_unset() {
-        // A URL with no password is what a trust-auth local socket wants.
-        let url = build_db_url("postgres", None, "localhost", None, "tango", None);
-        assert_eq!(url, "postgresql://postgres@localhost/tango");
-    }
 }

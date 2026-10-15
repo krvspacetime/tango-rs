@@ -1,5 +1,4 @@
 pub const DEFAULT_YTDLP: &str = "yt-dlp.exe";
-pub const DEFAULT_DB_HOST: &str = "localhost";
 
 /// Where harvest snapshots are written when `--output` names a bare file.
 ///

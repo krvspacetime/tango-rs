@@ -3,10 +3,9 @@ use std::env;
 /// Configuration, read from the same environment the CLI reads.
 ///
 /// The point of not depending on a hosted Postgres is that there is one set of
-/// credentials: whatever the CLI wrote with, this reads back. `DB_URL` wins,
-/// and the individual `DB_*` settings are assembled exactly as `tango-rs`
-/// assembles them, including `DB_SSLMODE` for managed providers that refuse
-/// plaintext.
+/// credentials: whatever the CLI wrote with, this reads back. Both now take a
+/// single setting, `DB_URL` — the CLI assembles no URL from parts any more, and
+/// neither does this.
 ///
 /// `TANGO_PROFILE` selects a database by name, the same convention the CLI's
 /// `--profile` uses: it reads `DB_URL_<PROFILE>`. A server has no command line
@@ -48,6 +47,10 @@ impl Config {
 }
 
 /// The profile name from `TANGO_PROFILE`, or the default database.
+///
+/// Panics rather than returning an error because `load` has no error path and
+/// this is startup: a server that binds a port with no database is worse than
+/// one that says which variable is missing and exits.
 fn resolve_db_url() -> (String, Option<String>) {
     if let Ok(name) = env::var("TANGO_PROFILE") {
         let name = name.trim().to_string();
@@ -64,53 +67,14 @@ fn resolve_db_url() -> (String, Option<String>) {
         }
     }
 
-    // `DB_URL` wins over the individual settings, exactly as the CLI does: a
-    // full URL carries its own parameters, and re-deriving one from parts can
-    // only lose something. This branch was dropped when profiles were added,
-    // which is why a `.env` that sets `DB_URL` and nothing else was rejected
-    // for a missing `DB_USERNAME` while its value sat right there.
     match env::var("DB_URL") {
         Ok(url) if !url.trim().is_empty() => (url, None),
-        _ => (build_db_url(), None),
+        _ => panic!(
+            "DB_URL is not set. It is the whole connection string, e.g. \
+             postgresql://user:password@host:5432/database?sslmode=require — \
+             which is what your provider gives you."
+        ),
     }
-}
-
-fn build_db_url() -> String {
-    let username = required("DB_USERNAME");
-    let name = required("DB_NAME");
-    let host = optional("DB_HOST", "localhost");
-
-    let auth = match env::var("DB_PASSWORD") {
-        Ok(password) => format!("{username}:{password}"),
-        Err(_) => username,
-    };
-    let host = match env::var("DB_PORT") {
-        Ok(port) => format!("{host}:{port}"),
-        Err(_) => host,
-    };
-
-    let mut url = format!("postgresql://{auth}@{host}/{name}");
-
-    // Aiven, Neon, Supabase, RDS, Fly: all refuse plaintext, and the individual
-    // settings have no other way to say so.
-    if let Ok(mode) = env::var("DB_SSLMODE") {
-        let mode = mode.trim().to_lowercase();
-        const VALID: [&str; 5] = ["disable", "allow", "prefer", "require", "verify-ca"];
-        // Validated here rather than failing deep in sqlx, where the cause is
-        // not obvious.
-        assert!(
-            VALID.contains(&mode.as_str()),
-            "DB_SSLMODE={mode} is not a valid libpq sslmode. Use one of: {}",
-            VALID.join(", ")
-        );
-        url.push_str(&format!("?sslmode={mode}"));
-    }
-
-    url
-}
-
-fn required(key: &str) -> String {
-    env::var(key).unwrap_or_else(|_| panic!("{key} must be set, or set DB_URL instead"))
 }
 
 fn optional(key: &str, default: &str) -> String {

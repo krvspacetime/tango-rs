@@ -12,6 +12,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 mod config;
 mod db;
 mod errors;
+mod extract;
 mod models;
 mod routes;
 mod services;

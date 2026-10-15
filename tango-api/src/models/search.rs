@@ -8,6 +8,7 @@ use crate::services::search::{
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SearchParams {
     pub q: Option<String>,
     pub page: Option<u32>,

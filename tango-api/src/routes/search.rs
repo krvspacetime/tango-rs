@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     routing::get,
 };
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::{
     AppState,
     errors::ApiError,
+    extract::Params,
     models::{
         pagination::PaginatedResponse,
         search::SearchParams,
@@ -25,7 +26,7 @@ pub fn router() -> Router<Arc<AppState>> {
 
 async fn search(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<SearchParams>,
+    Params(params): Params<SearchParams>,
 ) -> Result<Json<SearchResponse>, ApiError> {
     let results = ServiceContext::new(state.pool.clone())
         .search()
@@ -38,7 +39,7 @@ async fn search(
 /// Cue-level search: one row per matching cue, with a position to seek to.
 async fn search_transcripts(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<TranscriptParams>,
+    Params(params): Params<TranscriptParams>,
 ) -> Result<Json<PaginatedResponse<TranscriptCue>>, ApiError> {
     let results = ServiceContext::new(state.pool.clone())
         .transcripts()
@@ -48,6 +49,7 @@ async fn search_transcripts(
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TranscriptSelector {
     lang: Option<String>,
     source: Option<TranscriptSource>,
@@ -57,7 +59,7 @@ struct TranscriptSelector {
 async fn get_transcript(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Query(params): Query<TranscriptSelector>,
+    Params(params): Params<TranscriptSelector>,
 ) -> Result<Json<crate::models::transcripts::TranscriptDocument>, ApiError> {
     ServiceContext::new(state.pool.clone())
         .transcripts()

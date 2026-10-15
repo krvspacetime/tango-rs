@@ -17,6 +17,14 @@ use crate::status::StatusReport;
 use crate::transcript::ParsedCue;
 use crate::transcript_filter::TranscriptFilter;
 
+/// Cue rows per INSERT when storing a transcript.
+///
+/// Eight parameters per row and a 65,535-parameter ceiling per statement, so
+/// the arithmetic limit is 8,191 rows. This is 1,000: comfortably under it, and
+/// a smaller statement plans faster. See the call site for why it is not one
+/// statement at all.
+const TRANSCRIPT_CUE_BATCH: usize = 1_000;
+
 pub struct DbService {
     db_conn: DatabaseConnection,
 }
@@ -932,7 +940,28 @@ impl DbService {
                     updated_at: Set(now),
                 })
                 .collect();
-            transcript::Entity::insert_many(rows).exec(&txn).await?;
+
+            // Batched, because one statement cannot hold them all. A cue row
+            // binds 8 parameters and the PostgreSQL wire protocol caps a
+            // statement at 65,535 of them, so anything past 8,191 cues in one
+            // video fails before it reaches the server.
+            //
+            // That is not a hypothetical ceiling: YouTube's own automatic
+            // captions are sometimes word-level, and a two-hour podcast then
+            // arrives as 9,000-12,000 cues. Eleven of forty videos in the first
+            // real run failed this way, every one of them a long podcast, and
+            // the error is sqlx's "too many arguments for query: 73384" rather
+            // than anything about captions - which is why it looks like a
+            // network failure and is not.
+            //
+            // The batch is well under the limit rather than flush against it:
+            // 1,000 rows is 8,000 parameters, and a smaller statement plans
+            // faster as well as binding faster.
+            for batch in rows.chunks(TRANSCRIPT_CUE_BATCH) {
+                transcript::Entity::insert_many(batch.to_vec())
+                    .exec(&txn)
+                    .await?;
+            }
         }
 
         transcript_document::Entity::insert(transcript_document::ActiveModel {

@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     routing::get,
 };
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::{
     AppState,
     errors::ApiError,
+    extract::Params,
     models::{
         pagination::PaginatedResponse,
         videos::{GetVideosParams, Video},
@@ -23,7 +24,7 @@ pub fn router() -> Router<Arc<AppState>> {
 
 async fn list_videos(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<GetVideosParams>,
+    Params(params): Params<GetVideosParams>,
 ) -> Result<Json<PaginatedResponse<Video>>, ApiError> {
     let results = ServiceContext::new(state.pool.clone())
         .videos()

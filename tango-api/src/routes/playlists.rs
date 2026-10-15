@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     routing::get,
 };
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::{
     AppState,
     errors::ApiError,
+    extract::Params,
     models::{
         pagination::PaginatedResponse,
         playlists::{GetPlaylistsParams, Playlist, PlaylistVideo},
@@ -24,7 +25,7 @@ pub fn router() -> Router<Arc<AppState>> {
 
 async fn list_playlists(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<GetPlaylistsParams>,
+    Params(params): Params<GetPlaylistsParams>,
 ) -> Result<Json<PaginatedResponse<Playlist>>, ApiError> {
     let results = ServiceContext::new(state.pool.clone())
         .playlists()
@@ -46,6 +47,7 @@ async fn get_playlist(
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PageParams {
     page: Option<u32>,
     page_size: Option<u32>,
@@ -54,7 +56,7 @@ struct PageParams {
 async fn list_playlist_videos(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Query(params): Query<PageParams>,
+    Params(params): Params<PageParams>,
 ) -> Result<Json<PaginatedResponse<PlaylistVideo>>, ApiError> {
     let results = ServiceContext::new(state.pool.clone())
         .playlists()

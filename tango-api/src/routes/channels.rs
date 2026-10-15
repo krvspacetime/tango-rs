@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     routing::get,
 };
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::{
     AppState,
     errors::ApiError,
+    extract::Params,
     models::{
         channels::{Channel, GetChannelsParams},
         pagination::PaginatedResponse,
@@ -24,7 +25,7 @@ pub fn router() -> Router<Arc<AppState>> {
 
 async fn list_channels(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<GetChannelsParams>,
+    Params(params): Params<GetChannelsParams>,
 ) -> Result<Json<PaginatedResponse<Channel>>, ApiError> {
     let results = ServiceContext::new(state.pool.clone())
         .channels()

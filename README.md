@@ -168,38 +168,24 @@ DB_URL=postgresql://tango:replace-this-password@localhost:5432/tango
 YTDLP_PATH=yt-dlp.exe
 ```
 
-Or the individual settings:
-
-```dotenv
-DB_USERNAME=tango
-DB_PASSWORD=replace-this-password
-DB_NAME=tango
-DB_HOST=localhost
-DB_PORT=5432
-YTDLP_PATH=yt-dlp.exe
-```
-
 | Variable | Required | Default |
 | --- | --- | --- |
-| `DB_URL` | unless `DB_USERNAME` is set | — |
-| `DB_USERNAME` | yes, unless `DB_URL` is set | — |
-| `DB_PASSWORD` | no | — |
-| `DB_NAME` | yes, unless `DB_URL` is set | — |
-| `DB_HOST` | no | `localhost` |
-| `DB_PORT` | no | libpq default |
-| `DB_SSLMODE` | no | unset — required by managed providers |
+| `DB_URL` | yes | — |
 | `YTDLP_PATH` | no | `yt-dlp.exe` in the current directory |
 | `YOUTUBE_API_KEY` | only for `--backend v3` | — |
 
-`DB_URL` takes precedence. `YTDLP_PATH` may be absolute, or relative to the
-**current working directory** — tango-rs does not search `PATH`, so a global
-yt-dlp install must be referenced explicitly.
+`DB_URL` is the whole connection string and the only database setting there is.
+The individual `DB_USERNAME` / `DB_PASSWORD` / `DB_HOST` / `DB_NAME` /
+`DB_PORT` / `DB_SSLMODE` settings were removed: they assembled a URL out of
+parts a managed provider cannot be configured with, because it needs
+`?sslmode=require` on the end and there was nowhere to put it except the URL
+itself — which is what every provider hands you. `YTDLP_PATH` may be absolute, or
+relative to the **current working directory**; tango-rs does not search `PATH`,
+so a global yt-dlp install must be referenced explicitly.
 
 **Pointing at a different database** — Aiven, Neon, Supabase, anything managed:
-change the connection settings, then run `cargo run -- migrate`. Managed
-providers terminate TLS and refuse plaintext, which the individual `DB_*`
-settings could not express before `DB_SSLMODE` existed; either set it or paste
-the URL the provider gave you. Walkthrough in
+paste the URL the provider gave you, including its `?sslmode=require`, then run
+`cargo run -- migrate`. Walkthrough in
 [docs/setup.md](docs/setup.md#24-managed-postgresql-aiven-neon-supabase-rds-fly).
 
 Configuration loads *before* CLI parsing, so a valid `.env` is needed even for

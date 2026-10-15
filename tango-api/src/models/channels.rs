@@ -9,6 +9,7 @@ use crate::services::channels::{
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GetChannelsParams {
     pub page: Option<u32>,
     pub page_size: Option<u32>,

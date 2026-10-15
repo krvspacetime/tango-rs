@@ -132,9 +132,17 @@ the valid list, not a silently narrower search — a narrower search that finds
 nothing is indistinguishable from a query with no matches. `desc`, `tag` and
 `transcripts` are accepted spellings.
 
-**Unknown query parameters are ignored.** A typo in a parameter name is a
-silently different request, which is the same class of problem as the one above
-and not yet fixed. Assert on the response, not on the absence of an error.
+**Unknown query parameters are a `400`, not silence.** `?q=spider&sor_by=published_at`
+is rejected naming both the parameter you sent and the ones that exist, rather
+than quietly searching titles — which is what an unknown `in` field or an
+unknown `sort_by` key has always done. A mistyped number names itself too
+(`page: invalid digit found in string`), because serde_urlencoded's own message
+does not say which parameter it was reading.
+
+Every query parameter on every endpoint is `deny_unknown_fields`. The trade is
+that a client sending a parameter a *newer* server added gets a 400 from an older
+one; for a read-only API with one client that is worth it, and a version prefix
+in the path would be the answer if that changed.
 
 **`text_config` is advisory.** The generated tsvector columns are built at
 `'english'`, so a different configuration changes how the query parses and not
@@ -170,7 +178,7 @@ at 30 seconds rather than holding a connection open indefinitely.
 | --- | --- | --- |
 | `PORT` | `3000` | |
 | `HOST` | `127.0.0.1` | |
-| `DB_URL` | — | Or the individual `DB_*` settings, exactly as the CLI reads them |
+| `DB_URL` | - | The whole connection string, exactly as the CLI reads it |
 | `TANGO_PROFILE` | — | Reads `DB_URL_<PROFILE>`, the CLI's `--profile` convention |
 | `RUST_LOG` | `tango_api=info` | |
 

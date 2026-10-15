@@ -56,6 +56,7 @@ impl Playlist {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GetPlaylistsParams {
     pub page: Option<u32>,
     pub page_size: Option<u32>,

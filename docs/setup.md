@@ -68,8 +68,8 @@ Two things it will not do, both deliberate:
   have fetched.
 
 The rest of this page is the same setup by hand, and is worth reading once —
-particularly the managed-PostgreSQL section, which covers what `DB_SSLMODE` is
-for.
+particularly the managed-PostgreSQL section, which covers what `DB_URL` has to carry
+for a provider that terminates TLS.
 
 ## 2. PostgreSQL
 
@@ -124,41 +124,25 @@ CREATE DATABASE tango OWNER tango;
 ```
 
 Replace the role name, password, and database name with your own. Keep track of
-what you chose: those exact values go into `.env` in the next-but-one step.
-
-> If you use a role name other than `tango`/`postgres`, remember it. The
-> `DB_USERNAME` value is used verbatim in the connection string.
+what you chose: those exact values go into the `DB_URL` two steps from here.
 
 ### 2.4 Managed PostgreSQL (Aiven, Neon, Supabase, RDS, Fly)
 
-Point at another database by changing the connection settings and running the
-migrator. Nothing else is per-database.
+Point at another database by changing `DB_URL` and running the migrator. Nothing
+else is per-database.
 
-Providers that terminate TLS require it, and the individual `DB_*` settings had
-no way to say so — hence `DB_SSLMODE`:
-
-```dotenv
-DB_HOST=pg.example.aivencloud.com
-DB_PORT=12345
-DB_USERNAME=tango
-DB_PASSWORD=replace-this-password
-DB_NAME=tango
-DB_SSLMODE=require
-```
-
-Or paste the URL the provider gave you, which already carries the parameters:
+Paste the URL the provider gives you, which already carries its own parameters —
+including the `?sslmode=require` that every managed provider needs and that the
+individual settings never had a place for:
 
 ```dotenv
 DB_URL=postgresql://user:password@host:port/dbname?sslmode=require
 ```
 
-`DB_URL` wins outright, and `DB_SSLMODE` is ignored when it is set. A bad
-`DB_SSLMODE` is rejected at startup with the list of valid values, rather than
-surfacing later as an opaque connection error from inside the driver:
-
-```text
-Error: DB_SSLMODE=requre is not a valid libpq sslmode. Use one of: disable, allow, prefer, require, verify-ca
-```
+`DB_URL` is the only database setting there is. `DB_USERNAME` / `DB_PASSWORD` /
+`DB_HOST` / `DB_NAME` / `DB_PORT` / `DB_SSLMODE` were removed rather than
+deprecated: two ways to say one thing is two things to document, and the
+assembled form could not express a managed provider at all.
 
 Then create the schema:
 
@@ -361,21 +345,8 @@ age-gated content unreachable without a code change.
 Create `.env` in the repository root, next to `Cargo.toml`. It is gitignored —
 never commit it.
 
-Using a single connection URL:
-
 ```dotenv
 DB_URL=postgresql://tango:replace-this-password@localhost:5432/tango
-YTDLP_PATH=yt-dlp.exe
-```
-
-Or the individual settings:
-
-```dotenv
-DB_USERNAME=tango
-DB_PASSWORD=replace-this-password
-DB_NAME=tango
-DB_HOST=localhost
-DB_PORT=5432
 YTDLP_PATH=yt-dlp.exe
 ```
 
@@ -383,18 +354,13 @@ YTDLP_PATH=yt-dlp.exe
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `DB_URL` | conditional | — | Full PostgreSQL connection URL. **Takes precedence** over everything below when set. |
-| `DB_USERNAME` | yes, unless `DB_URL` | — | Role name. Required — startup fails without it. |
-| `DB_PASSWORD` | no | — | Omitted from the URL when unset; you will be prompted by `psql` but sea-orm is not interactive. |
-| `DB_NAME` | yes, unless `DB_URL` | — | Database name. Required — startup fails without it. |
-| `DB_HOST` | no | `localhost` | |
-| `DB_PORT` | no | omitted | Omitted from the URL when unset; libpq then uses 5432. |
-| `DB_SSLMODE` | no | unset | Appended to the URL built from the `DB_*` settings. Required by managed providers. Ignored when `DB_URL` is set. |
+| `DB_URL` | yes | — | The whole connection string, which is what a provider hands you. |
 | `YTDLP_PATH` | no | `yt-dlp.exe` in the current directory | Absolute, or relative to the **current working directory**, not the executable's location. |
 | `YOUTUBE_API_KEY` | only for `--backend v3` | — | Data API key. Not needed for the yt-dlp backend. |
 
-The connection string is assembled in `src/config.rs` as
-`postgresql://USER:PASSWORD@HOST[:PORT]/DATABASE`.
+`DB_URL` is the only database setting. A profile adds one more — see
+[Profiles](#profiles). The individual settings that used to assemble a URL are
+gone; the reasoning is in [2.4](#24-managed-postgresql-aiven-neon-supabase-rds-fly).
 
 ### 5.3 Startup ordering gotcha
 
@@ -405,8 +371,9 @@ is therefore required even for:
 cargo run -- --help
 ```
 
-If you see `Missing DB_USERNAME` or `Missing DB_NAME` while trying to read help,
-that is why. It is a startup-order wart, not a broken install.
+If you see `DB_URL is not set` while trying to read help, that is why. It is a
+startup-order wart, not a broken install — and `bootstrap` runs before
+configuration for exactly this reason.
 
 ### 5.4 Path resolution gotcha
 
@@ -611,10 +578,17 @@ LIMIT 10;
 
 ## Troubleshooting
 
-**`Missing DB_USERNAME` or `Missing DB_NAME`**
-No `.env`, or the file is not in the current working directory, or the variable
-is misspelled. Remember these are checked before CLI parsing, so this appears
-even for `--help`.
+**`DB_URL is not set`**
+No `.env`, or the file is not at or above the current working directory, or the
+variable is misspelled. tango-rs walks up from the working directory looking for
+it, so a `.env` in the repository root is found from anywhere inside the repo.
+Remember it is read before CLI parsing, so this appears even for `--help`.
+
+**`could not connect to the database: ... timed out`**
+The port may accept TCP and still never complete the PostgreSQL handshake — that
+is a managed provider restarting or failing over, not a bad URL. Check the
+provider's status page before changing anything here; `DB_URL` is a single
+value and there is nothing in it to get subtly wrong.
 
 **`yt-dlp not found at: ...`**
 `YTDLP_PATH` is relative and you are not in the repository root, or the
