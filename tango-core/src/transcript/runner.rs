@@ -49,7 +49,9 @@ use crate::services::youtube::subtitle_policy::{
 };
 use crate::services::youtube::ytdlp::YtdlpBackend;
 use crate::transcript::fetch::{fetch_caption, is_recoverable};
-use crate::transcript::{deduplicate_blocks, deduplicate_cues, parse_vtt_cues};
+use crate::transcript::{
+    deduplicate_blocks, deduplicate_cues, merge_cues_into_utterances, parse_vtt_cues,
+};
 use crate::transcript_filter::TranscriptFilter;
 
 /// How far to let a run get before stopping, and what to ask for.
@@ -331,7 +333,10 @@ impl TranscriptRunner {
         if raw_cues.is_empty() {
             anyhow::bail!("the caption file parsed to no cues");
         }
-        let cues = deduplicate_cues(&raw_cues);
+        // What remains is still a stream of six-word fragments, which is enough
+        // to time a moment but not enough to quote one. Grouped into utterances
+        // before storage, so that a search result reads as a sentence.
+        let cues = merge_cues_into_utterances(&deduplicate_cues(&raw_cues));
         if cues.is_empty() {
             anyhow::bail!("the caption file held no cue with any words in it");
         }

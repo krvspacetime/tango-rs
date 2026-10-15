@@ -985,16 +985,21 @@ Fetches and indexes transcripts for a channel's already-harvested videos. Writes
 per-cue rows to `video_transcripts` and a deduplicated body to
 `video_transcript_documents`.
 
-The cue rows are deduplicated too. YouTube's captions roll: each cue restates the
-whole of the one before it and adds the words just spoken, so the raw rows repeat
-every phrase two or three times at two or three positions, and every search result
-came back that many times over. What is stored is one row per thing actually said,
-starting where the previous row ended, which also makes the wholly-repeated cues —
-the ones spanning ten milliseconds — disappear. On the 40-video sample this took
-193,495 rows to 97,433. `cue_index` is renumbered over what was stored, so it stays
+The cue rows are deduplicated and then grouped. YouTube's captions roll: each
+cue restates the whole of the one before it and adds the words just spoken, so the
+raw rows repeat every phrase two or three times at two or three positions, and
+every search result came back that many times over. What is left is still a stream
+of six-word fragments, which is enough to time a moment but not to quote one, so
+consecutive cues are joined into utterances of about sixteen words — cut at a
+sentence end, a twenty-four word cap, a fifteen second cap, or a silence over
+2.5 seconds.
+
+On the 40-video sample this took 193,495 raw rows to 33,938 stored ones. Spans are
+exact, not interpolated: an utterance runs from the first cue's `start_ms` to the
+last one's `end_ms`. `cue_index` is renumbered over what was stored, so it stays
 contiguous.
 
-Rows written before this was in place keep the repetition. Re-run without
+Rows written before this was in place keep the fragments. Re-run without
 `--skip-existing` to refresh them.
 
 ```powershell

@@ -13,14 +13,14 @@ context so you don't have to go read the codebase to evaluate those.
 
 We store YouTube captions as one row per cue in Postgres and serve cue-level
 full-text search over them. Three things are wrong with it, in order of how much
-they hurt: (a) a stored cue is a *fragment of a rolling caption*, not a
-self-contained sentence, so a search result is frequently unreadable out of
-context — §6; (b) ranking is carried by `ts_rank_cd`, which I have measured to be
-degenerate for single-term queries — §7; (c) one discussion of a topic comes back
-as a dozen near-identical rows, because the unit of result is the cue rather than
-the moment — §8. We think the fix is passage-level clustering, and we would
-especially value your view on whether the *storage* decision in §6.2 is the real
-mistake.
+they hurt: (a) a stored row was a *fragment of a rolling caption* rather than
+something quotable, which we have since largely fixed by grouping cues into
+utterances but not entirely — §6; (b) ranking is carried by `ts_rank_cd`, which I
+have measured to be degenerate for single-term queries — §7; (c) one discussion of
+a topic still comes back as several rows rather than one — §8. The questions we
+would most value your view on are in §6.4 and §10: whether per-word timing is
+worth capturing, and whether reconstructing sentences from ASR output is the right
+goal at all.
 
 ---
 
@@ -129,7 +129,7 @@ two or three times at two or three positions.
 `dedup.rs` (`tango-core/src/transcript/dedup.rs`) now merges the overlap out of
 the per-cue rows: each cue keeps only the words its predecessor had not already
 said and spans from where that predecessor ended. After re-fetching all 40
-transcripts: **97,433 rows (−49.6%)**, exact duplicates 2,331 → 304, rolling
+transcripts: **98,755 rows (−49.0%)**, exact duplicates 2,331 → 304, rolling
 prefix rows 97,551 → 157. The 304 that remain are genuine repetition of speech
 (e.g. a phrase said twice at different moments), not caption artifacts — I spot
 checked them and would want that claim re-verified at scale.
@@ -169,62 +169,102 @@ element as its own cue yields single-word blocks — and deduplicating those aga
 the running tail "deletes every genuine repetition". YouTube VTT is line-based,
 so we are safe today; a word-per-cue format would not be.
 
-## 6. The consequence nobody designed for: a cue is a delta, not a sentence
+## 6. The unit of result: caption line, delta, or utterance
 
-After deduplication, **a stored cue is only the words new since the previous
-cue.** Real rows, `-ds7oPer7tw`:
+This section changed shape while we were writing it, so read the history rather
+than only the current state — the reasoning is most of the value here.
+
+### 6.1 What YouTube actually sends
+
+Auto-captions do not emit one event per utterance. Each event restates the whole
+of the previous one and appends the words just spoken, and then repeats the
+completed line as a ten-millisecond echo:
+
+```
+00:00:18.960 --> 00:00:21.429  Hello<00:00:19.199><c> and</c>…        ← live, word-timed
+00:00:21.429 --> 00:00:21.439  Hello and welcome to the Easy Allies  ← 10ms echo
+00:00:21.439 --> 00:00:25.189  Hello and welcome to the Easy Allies podcast<…>  ← restates
+```
+
+Measured on the 40-video sample before any fix: of 193,495 stored cues, **97,551
+began with the entire text of the cue before them** and 2,331 were exact
+duplicates. The echo cues carry no timing information at all, so the earlier
+decision not to deduplicate the cue rows — "keep the repetition so a match maps to
+an exact `start_ms`" — was reasoning about data that carried none.
+
+### 6.2 We tried the other formats, and it made no difference
+
+All four formats are available from the same signed URL (`fmt` is not covered by
+the signature), measured on one hour-long episode:
+
+| format | payload | structure | cumulative | per-word timing |
+| --- | --- | --- | --- | --- |
+| **vtt** (ours) | 1.59 MB | live cue + 10ms echo per line | yes | inline `<00:00:19.199>` |
+| srv1 | 384 KB | one clean line each | no | none |
+| srv3 | 1.18 MB | one clean line each | no | none |
+| json3 | 3.36 MB | one clean line each | 15 of 4,885 | `tOffsetMs` per segment |
+
+srv1 and srv3 are strictly better *shapes* — clean, non-cumulative lines — and
+json3 is the only format that is both non-cumulative and word-timed. **And it
+does not matter**: our stored cue count for that episode is 4,899 against
+json3's 4,885 usable lines, 0.3% apart. The deduplication already recovers the
+granularity a format switch would have given us, and json3's lines are equally
+fragmentary (`"decided to clean up my fridge one time,"`). The problem in §6.3 is
+not a format problem.
+
+### 6.3 The real problem: a caption line is not a thought
+
+YouTube's caption line is about six words, cut wherever the rolling window
+happened to end. After deduplication a stored cue was still a fragment:
 
 ```
 139 | 292000-294310 | "Yeah. Yeah. And it just felt so nice. It"
 140 | 294320-296950 | "felt so good. There's more than just pod"
 141 | 296960-298870 | "racing. Obviously, the pod racing is the"
-142 | 298880-301909 | "main event to me because uh you know,"
-143 | 301919-304390 | "Lucas Film loves to forget that it even"
-144 | 304400-304790 | "exists."
 ```
 
-Cue 140 begins mid-sentence; the word "It" that it continues is in cue 139. Cue
-141 — the one a search for "racing" returns — starts with the matched word and
-stops mid-clause.
+Cue 140 begins mid-sentence — the `It` it continues is in cue 139 — and cue 141,
+the row a search for "racing" returned, starts with the matched word and stops
+mid-clause. A reader cannot judge relevance from `"race."`.
 
-This is the direct trade we made: dedup removed the triplication and halved
-storage, at the cost of rows that no longer stand alone. Mean cue length fell
-from 8.74 words to **5.99 words / 30.4 characters**, mean cue duration 2.16s
-(median 1.99s). Note that even the *pre*-dedup rows were short — 8.74 words is
-not a sentence either, because YouTube's rolling window is only a few seconds
-wide. **So this problem predates our change; dedup just made it starker.**
+### 6.4 What we did about it
 
-### 6.1 What the search results look like because of this
+Consecutive cues are now joined into utterances, cut at the first of: a sentence
+end, twenty-four words, fifteen seconds, or a silence over 2.5 seconds. A minimum
+of ten words before a sentence end may cut, so that the orphan left by a cut is
+absorbed into the sentence it actually starts instead of being stored alone.
 
-`?q=racing` returns `total: 131`, 24 per page, and 13 of those 24 rows come from
-one video. Sample of what a user actually reads:
+On the sample: **193,495 raw rows → 33,938 stored**, median length 16 words
+rather than 6, median duration 5.75s, and only 157 rows (0.5%) shorter than five
+words. `?q=racing` now returns *"But even before pod racing, like speeder bikes
+were thick, dude."*
 
-```
-"race."
-"got to do the pod race with Sebulba's"
-"of racing games is that like you lose,"
-"racing. Obviously, the pod racing is the"
-```
+Spans are exact, not interpolated — an utterance runs from the first cue's
+`start_ms` to the last one's `end_ms`.
 
-### 6.2 The storage decision we want reviewed
+**The remaining defect, which needs your input.** Where a sentence ends *inside* a
+caption line, the words after the period cannot be moved into the next utterance
+without splitting a cue in two, and splitting needs the time of the word after the
+period. So an utterance can still open on the tail of the previous sentence:
+`"racing. Obviously, the pod racing is the main event to me…"`.
 
-We have not decided between:
+**That time is available and we are throwing it away.** YouTube embeds it in the
+VTT we already download (`Hello<00:00:19.199><c> and</c>` — one timestamp per
+word), and our `strip_inline_markup` deletes it along with the `<c>` tags, because
+`<00:00:19.199>` matches the same "strip anything in angle brackets" rule. json3
+carries the same data structurally as `tOffsetMs` per segment.
 
-- **(a) keep the delta** (current) — one row per thing said, minimal storage, but
-  a row is meaningless alone and every consumer must reassemble context.
-- **(b) store overlapping context per cue** — each row carries ±N words of
-  neighbour text, so a row is self-contained. Roughly doubles storage
-  (97k rows → ~190k, still trivial in absolute terms) and reintroduces a
-  *controlled* amount of repetition, which is the thing we just removed. Ranking
-  would then count a term that appears in the context window rather than in what
-  was actually said at that moment.
-- **(c) keep deltas, build passages at query time** — rows stay minimal; the
-  search groups consecutive cues into passages and returns a passage, not a cue.
+So the questions for you are:
 
-My leaning is (c), then (b) only if passage assembly turns out to be too
-expensive. **I would like your opinion on (b) vs (c)**, in particular whether
-storing ±N words of context per row is a well-trodden design or whether it
-causes ranking problems that are hard to see.
+- **Is word-level timing worth capturing?** It would let us cut cues exactly at
+  sentence boundaries, give an exact seek position for a *matched phrase* rather
+  than the start of the utterance containing it, and is the natural unit for
+  assembling passages. The cost is a schema change (an `int4[]` of word starts per
+  row, or a sidecar table) rather than a parser change.
+- **Or is sentence-boundary cutting simply the wrong goal?** A caption stream has
+  no real sentence structure — ASR output is a stream of clauses. Perhaps the
+  answer is to stop trying to reconstruct sentences and accept fixed-length
+  passages of ~15 words as the unit, which is what we have now.
 
 ## 7. Ranking: what `ts_rank_cd` actually does here
 
@@ -310,10 +350,15 @@ one more argument for §8.
 
 ## 10. Open decisions
 
-1. **Cue storage** — §6.2: (a) deltas, (b) self-contained rows with ±N words,
-   (c) query-time passages. This is the decision everything else depends on.
-2. **Result unit and ranking** — §7, §8: cluster into passages, rank by
-   match-count-in-window, and drop `ts_rank_cd`?
+1. **Word-level timing** — §6.4. Capture the per-word timestamps YouTube already
+   sends (a schema change, `int4[]` per row), and cut utterances exactly at
+   sentence boundaries; or accept that ASR output has no sentence structure and
+   stop trying to reconstruct sentences. We lean towards the former but have not
+   measured what it would buy beyond tidier cutting.
+2. **Result unit and ranking** — §7, §8. Rank by match-count-per-utterance and
+   drop `ts_rank_cd`? Our cue rows are now ~16 words rather than 6, so the case
+   for clustering several into a larger passage is weaker than it was — is it
+   needed at all, or is one utterance the right unit?
 3. **Unify the two implementations** — §3. Should `search_all_hits()`'s transcript
    tier call the same query as `/transcripts/search`, so "which cue is best" is
    defined once? Note B's function bodies live in migrations, which makes editing
@@ -396,7 +441,7 @@ times"), which is the dedup + ranking + sort-key fix described above.
 
 | File | Why |
 | --- | --- |
-| `tango-core/src/transcript/dedup.rs` | `deduplicate_blocks` (body) and `deduplicate_cues` (rows), the overlap matcher, and 13 tests built from real rolling-caption rows. Start here for §6. |
+| `tango-core/src/transcript/dedup.rs` | `deduplicate_blocks` (body), `deduplicate_cues` (drop the rolling repetition), `merge_cues_into_utterances` (join fragments into quotable rows), the overlap matcher, and ~25 tests built from real caption rows. Start here for §6. |
 | `tango-core/src/transcript/vtt.rs` | WebVTT parsing; `ParsedCue`. |
 | `tango-core/src/transcript/runner.rs` | Fetch → parse → dedupe → store; where the dedup is wired in. |
 | `tango-core/src/services/db.rs` | `save_transcript`; cue inserts are batched at 1,000 rows to stay under sqlx's 65,535 bind-parameter limit. |

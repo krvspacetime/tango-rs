@@ -201,13 +201,31 @@ looks for a fragment holding every term, finds none in a one-of-three cue, and f
 back to the opening words — which is how a cue containing "root" came back with a
 snippet that did not.
 
-Cues are stored deduplicated. YouTube's captions roll — each cue restates the whole
-of the one before it and appends the words just spoken — so the raw rows put every
-phrase in the transcript two or three times over, at two or three positions. What is
-stored is one row per thing actually said, starting where the previous row ended. On
-the 40-video sample that took 193,495 rows to 97,433, and a cue count is now a count
-of moments rather than of caption events. Re-fetch transcripts to apply it to rows
-already stored (`tango-rs transcript <channel> --limit N`, without `--skip-existing`).
+Cues are stored as quotable utterances, not caption lines. Two things happen on
+the way in. YouTube's captions roll — each cue restates the whole of the one
+before it and appends the words just spoken — so the raw rows put every phrase in
+the transcript two or three times over, at two or three positions; the repetition
+is merged out. What remains is still a stream of six-word fragments cut wherever
+the rolling window happened to end, so consecutive cues are then joined into
+utterances of about sixteen words, cut at a sentence end, a twenty-four word cap,
+a fifteen second cap, or a silence over 2.5 seconds.
+
+On the 40-video sample that took 193,495 raw rows to 33,938 stored ones, with a
+median length of sixteen words rather than six. A result is now something you can
+read: `?q=racing` returns *"But even before pod racing, like speeder bikes were
+thick, dude."* rather than *"race."*.
+
+Spans are exact rather than invented: an utterance runs from the first cue's
+`start_ms` to the last one's `end_ms`, so `url` seeks to the words and stopping
+there ends when the speaker did.
+
+Re-fetch transcripts to apply this to rows already stored
+(`tango-rs transcript <channel> --limit N`, without `--skip-existing`).
+
+One known cost: where a sentence ends in the middle of a caption line, the words
+after the period cannot be moved to the next utterance without splitting inside a
+cue, which needs the per-word timestamps the parser does not keep. So an utterance
+can still open on the tail of the sentence before it.
 
 ## Configuration
 
