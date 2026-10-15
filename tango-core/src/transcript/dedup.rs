@@ -51,6 +51,13 @@ pub fn sanitize_word(word: &str) -> String {
 /// How many words at the end of `tail` match how many at the start of `head`.
 ///
 /// Longest match wins, so the greedy merge takes the most it can.
+///
+/// A word that sanitizes to nothing — punctuation only, like `...` or YouTube's
+/// `[ __ ]` redaction — never matches anything, itself included. Comparing two
+/// of them as equal would let unrelated blocks merge and silently lose words:
+/// `["... one two", "-- one two"]` shares a leading empty key, so the whole of
+/// the second block matches the tail of the first and the result is `"one two"`.
+/// The reference fixed this the same way; see the note above on the port.
 fn overlap_words(tail: &[&str], head: &[&str]) -> usize {
     let window = tail.len().min(head.len());
     let clean_tail: Vec<String> = tail[tail.len() - window..]
@@ -61,7 +68,12 @@ fn overlap_words(tail: &[&str], head: &[&str]) -> usize {
 
     (1..=window)
         .rev()
-        .find(|k| clean_tail[clean_tail.len() - k..] == clean_head[..*k])
+        .find(|k| {
+            clean_tail[clean_tail.len() - k..]
+                .iter()
+                .zip(&clean_head[..*k])
+                .all(|(t, h)| !t.is_empty() && t == h)
+        })
         .unwrap_or(0)
 }
 
@@ -272,6 +284,32 @@ mod tests {
         assert_eq!(sanitize_word("Spider's,"), "spiders");
         assert_eq!(sanitize_word("SILK"), "silk");
         assert_eq!(sanitize_word("..."), "");
+    }
+
+    #[test]
+    fn punctuation_only_tokens_never_match() {
+        // "..." and "--" both sanitize to "", so comparing them as equal lets
+        // two *unrelated* blocks match on the punctuation and merge into one,
+        // losing "one two" the second time. Ported from the reference's test of
+        // the same name.
+        assert_eq!(
+            deduplicate_blocks(&blocks(&["... one two", "-- one two"])),
+            "... one two -- one two"
+        );
+    }
+
+    #[test]
+    fn a_redaction_marker_does_not_bridge_two_restatements() {
+        // The same hazard in the shape this corpus actually has: YouTube's
+        // auto-captions emit "[ __ ]" for a censored word, and its three tokens
+        // all sanitize to empty. 1,330 stored cues contain one.
+        assert_eq!(
+            deduplicate_blocks(&blocks(&[
+                "and it was so [ __ ] good.",
+                "[ __ ] good. And it was",
+            ])),
+            "and it was so [ __ ] good. [ __ ] good. And it was"
+        );
     }
 
     // --- the cue rows ---
