@@ -57,10 +57,18 @@ impl<'a> TranscriptsService<'a> {
             ));
         }
 
+        // `int`, not `bigint`, because that is what the function declares and Postgres
+        // will not resolve a function across an implicit widening cast. The
+        // offset saturates rather than wrapping: `page` is a u32 and a large
+        // enough one would otherwise become a negative offset and read as the
+        // end of the result set instead of the beginning.
+        let limit = i32::try_from(params.pagination.page_size()).unwrap_or(i32::MAX);
+        let offset = i32::try_from(params.pagination.offset()).unwrap_or(i32::MAX);
+
         let mut values: Vec<sea_orm::Value> = vec![
             params.query.clone().into(),
-            (params.pagination.page_size() as i64).into(),
-            (params.pagination.offset() as i64).into(),
+            limit.into(),
+            offset.into(),
             params.require_all.into(),
         ];
         values.push(match &params.video_id {
@@ -78,7 +86,26 @@ impl<'a> TranscriptsService<'a> {
         values.push(params.sort_by.as_column().into());
         values.push(params.sort_desc.into());
 
-        let count_values: Vec<sea_orm::Value> = values[..4].to_vec();
+        // Built by name rather than sliced. The two functions take the same
+        // filters in a different order and a different number of them - the
+        // count has no page and no sort - so `values[..n]` would have bound the
+        // page size to `require_all` and handed five placeholders four values.
+        let count_values: Vec<sea_orm::Value> = vec![
+            params.query.clone().into(),
+            params.require_all.into(),
+            match &params.video_id {
+                Some(video_id) => video_id.clone().into(),
+                None => sea_orm::Value::String(None),
+            },
+            match &params.lang {
+                Some(lang) => lang.clone().into(),
+                None => sea_orm::Value::String(None),
+            },
+            match params.source {
+                Some(source) => source.as_str().to_string().into(),
+                None => sea_orm::Value::String(None),
+            },
+        ];
 
         paginated(
             || async {
