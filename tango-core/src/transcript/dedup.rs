@@ -53,10 +53,11 @@ pub fn sanitize_word(word: &str) -> String {
 /// Longest match wins, so the greedy merge takes the most it can.
 ///
 /// A word that sanitizes to nothing — punctuation only, like `...` or YouTube's
-/// `[ __ ]` redaction — never matches anything, itself included. Comparing two
-/// of them as equal would let unrelated blocks merge and silently lose words:
-/// `["... one two", "-- one two"]` shares a leading empty key, so the whole of
-/// the second block matches the tail of the first and the result is `"one two"`.
+/// `[ __ ]` redaction — is compared by its raw text, not by its empty key.
+/// Comparing empty keys alone would let unrelated blocks merge and silently lose
+/// words: `["... one two", "-- one two"]` shares a leading empty key, so the
+/// whole of the second block matches the tail of the first and the result is
+/// `"one two"`.
 ///
 /// A punctuation-only word matches another punctuation-only word only when
 /// they are *literally the same token*. Both sanitise to the empty string, so

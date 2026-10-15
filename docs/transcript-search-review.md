@@ -13,7 +13,7 @@ context so you don't have to go read the codebase to evaluate those.
 
 We store YouTube captions as one row per cue in Postgres and serve cue-level
 full-text search over them. Three things are wrong with it, in order of how much
-they hurt: (a) a stored row was a *fragment of a rolling caption* rather than
+they hurt: (a) a stored row was a _fragment of a rolling caption_ rather than
 something quotable, which we have since largely fixed by grouping cues into
 utterances but not entirely — §6; (b) ranking is carried by `ts_rank_cd`, which I
 have measured to be degenerate for single-term queries — §7; (c) one discussion of
@@ -43,7 +43,7 @@ There used to be two implementations of this question. **There is now one.**
 Migration 0020 removed the transcript tier from `search_all_hits` and added
 `search_transcripts` / `count_transcripts`, so `/transcripts/search` calls those
 and `/search` cannot reach a transcript at all. Three things motivated it, and
-they are worth stating because two of them are properties of the *result*, not
+they are worth stating because two of them are properties of the _result_, not
 of the code:
 
 - Whether a query could find a video by what was said in it depended on which
@@ -51,8 +51,8 @@ of the code:
   so the same query returned different results as fetching progressed.
 - The two endpoints disagreed about position. `search_all_hits` chose a seek
   offset with `ORDER BY (c.tsv @@ v_query) DESC, ts_rank(c.tsv, v_broad) DESC,
-  start_ms`; `/transcripts/search` ranked by `matched_terms DESC, rank DESC,
-  start_ms`. For a multi-term query those can point the same video at two
+start_ms`; `/transcripts/search` ranked by `matched_terms DESC, rank DESC,
+start_ms`. For a multi-term query those can point the same video at two
   different moments.
 - `/transcripts/search` assembled that query as a `format!` in the service layer,
   which put the whole of transcript search in a string no test could reach.
@@ -145,7 +145,7 @@ that reasoning was wrong (the repeated cues have no timing information).
 <https://github.com/krvspacetime/yt-subs>. That project fixed a bug in its own
 matcher after we ported it, and we inherited it: a word that sanitizes to nothing
 (`...`, `--`, or YouTube's `[ __ ]` redaction, whose three tokens are all empty)
-compared equal to any other such word, so two *unrelated* cues sharing a leading
+compared equal to any other such word, so two _unrelated_ cues sharing a leading
 empty key matched wholesale and one was silently deleted — `["... one two",
 "-- one two"]` deduplicated to `"one two"`.
 
@@ -197,14 +197,14 @@ an exact `start_ms`" — was reasoning about data that carried none.
 All four formats are available from the same signed URL (`fmt` is not covered by
 the signature), measured on one hour-long episode:
 
-| format | payload | structure | cumulative | per-word timing |
-| --- | --- | --- | --- | --- |
-| **vtt** (ours) | 1.59 MB | live cue + 10ms echo per line | yes | inline `<00:00:19.199>` |
-| srv1 | 384 KB | one clean line each | no | none |
-| srv3 | 1.18 MB | one clean line each | no | none |
-| json3 | 3.36 MB | one clean line each | 15 of 4,885 | `tOffsetMs` per segment |
+| format         | payload | structure                     | cumulative  | per-word timing         |
+| -------------- | ------- | ----------------------------- | ----------- | ----------------------- |
+| **vtt** (ours) | 1.59 MB | live cue + 10ms echo per line | yes         | inline `<00:00:19.199>` |
+| srv1           | 384 KB  | one clean line each           | no          | none                    |
+| srv3           | 1.18 MB | one clean line each           | no          | none                    |
+| json3          | 3.36 MB | one clean line each           | 15 of 4,885 | `tOffsetMs` per segment |
 
-srv1 and srv3 are strictly better *shapes* — clean, non-cumulative lines — and
+srv1 and srv3 are strictly better _shapes_ — clean, non-cumulative lines — and
 json3 is the only format that is both non-cumulative and word-timed. **And it
 does not matter**: our stored cue count for that episode is 4,899 against
 json3's 4,885 usable lines, 0.3% apart. The deduplication already recovers the
@@ -236,13 +236,13 @@ absorbed into the sentence it actually starts instead of being stored alone.
 
 On the sample: **193,495 raw rows → 33,938 stored**, median length 16 words
 rather than 6, median duration 5.75s, and only 157 rows (0.5%) shorter than five
-words. `?q=racing` now returns *"But even before pod racing, like speeder bikes
-were thick, dude."*
+words. `?q=racing` now returns _"But even before pod racing, like speeder bikes
+were thick, dude."_
 
 Spans are exact, not interpolated — an utterance runs from the first cue's
 `start_ms` to the last one's `end_ms`.
 
-**The remaining defect, which needs your input.** Where a sentence ends *inside* a
+**The remaining defect, which needs your input.** Where a sentence ends _inside_ a
 caption line, the words after the period cannot be moved into the next utterance
 without splitting a cue in two, and splitting needs the time of the word after the
 period. So an utterance can still open on the tail of the previous sentence:
@@ -257,7 +257,7 @@ carries the same data structurally as `tOffsetMs` per segment.
 So the questions for you are:
 
 - **Is word-level timing worth capturing?** It would let us cut cues exactly at
-  sentence boundaries, give an exact seek position for a *matched phrase* rather
+  sentence boundaries, give an exact seek position for a _matched phrase_ rather
   than the start of the utterance containing it, and is the natural unit for
   assembling passages. The cost is a schema change (an `int4[]` of word starts per
   row, or a sidecar table) rather than a parser change.
@@ -273,24 +273,24 @@ Current ordering is `matched_terms DESC, rank DESC, start_ms ASC`, where
 `ts_rank_cd(t.tsv, match_expr)`.
 
 `matched_terms` exists because of the bug in §9: ranking used to be
-`ts_rank(t.tsv, websearch_to_tsquery(...))` — scored against the *all-term*
+`ts_rank(t.tsv, websearch_to_tsquery(...))` — scored against the _all-term_
 query. On a corpus where no cue holds every term, every row scored an identical
 `1e-20` and the order was arbitrary.
 
 `ts_rank_cd` was then chosen over `ts_rank` on the reasoning that cover density
 could break ties. **Measured, it cannot** (for single-term queries):
 
-| text | query | `ts_rank_cd` |
-| --- | --- | --- |
-| `one race here` | `race` | 0.1 |
-| `race race` | `race` | 0.2 |
-| `race a a a a a a a a a a race` (11 apart) | `race` | 0.2 |
-| `race a a a … race` (23 apart) | `race` | 0.2 |
-| `race race race race` | `race` | 0.4 |
-| `race` ×10 | `race` | 1.0 |
-| `we love racing` | `racing` | 0.1 |
-| `we love race` | `racing` | 0.1 |
-| `we love races` | `racing` | 0.1 |
+| text                                       | query    | `ts_rank_cd` |
+| ------------------------------------------ | -------- | ------------ |
+| `one race here`                            | `race`   | 0.1          |
+| `race race`                                | `race`   | 0.2          |
+| `race a a a a a a a a a a race` (11 apart) | `race`   | 0.2          |
+| `race a a a … race` (23 apart)             | `race`   | 0.2          |
+| `race race race race`                      | `race`   | 0.4          |
+| `race` ×10                                 | `race`   | 1.0          |
+| `we love racing`                           | `racing` | 0.1          |
+| `we love race`                             | `racing` | 0.1          |
+| `we love races`                            | `racing` | 0.1          |
 
 So for a single-term query the score is **0.1 × number of occurrences, with
 spacing ignored**. Consequences:
@@ -303,7 +303,7 @@ spacing ignored**. Consequences:
   `"you're just like race, race, race, race."` — first because the speaker
   stuttered the word four times.
 
-For multi-term queries cover density *is* real: `dark & root` once each scores
+For multi-term queries cover density _is_ real: `dark & root` once each scores
 0.1 when adjacent and 0.0125 with seven words between.
 
 **Questions for you.** Is there anything in Postgres that ranks a single-term
@@ -347,6 +347,15 @@ highlight, verified against `dark root basin`. Options are
 FragmentDelimiter= … `, and `ts_headline` operates on a single cue — for a
 passage, `ts_headline` on the assembled passage text should just work, which is
 one more argument for §8.
+
+A second, separate snippet bug then appeared: the normaliser was **stripping
+YouTube's `[ __ ]` redaction marker** (added by `cddb33e`). The caption reads
+`when you [ __ ] with us like this`, but the stored cue had lost the marker, so
+both `content` and `snippet` read `when you with us like this` and the
+surrounding words ran together. The marker is now kept — `dedup.rs` already
+compares cue tokens by their raw text, so nothing else had to change — and the
+transcripts were re-parsed. 1258 cues carry `[ __ ]` on the 40-video dev corpus;
+snippets now read `when you [ __ ] with us like this, I'm not »rooting« for you`.
 
 ## 10. Open decisions
 
@@ -429,40 +438,41 @@ times"), which is the dedup + ranking + sort-key fix described above.
 
 **The endpoint (path A)**
 
-| File | Why |
-| --- | --- |
-| `tango-api/src/services/transcripts.rs` | The whole query: match expression, `matched_terms`, `ts_rank_cd`, `ts_headline`, `ORDER BY`, page + count. Read this first. |
-| `tango-api/src/models/transcripts.rs` | Request params and their defaults, `deny_unknown_fields`, `TranscriptCue` (incl. `rank`/`matched_terms` docs), `TranscriptSortBy::as_order_by`. |
-| `tango-api/src/routes/search.rs` | Thin handlers; `/transcripts/search`, `/search`, `/videos/{id}/transcript`. |
-| `tango-api/src/models/pagination.rs` | `validate()` rules and the response envelope. |
-| `tango-api/src/services/mod.rs` | `paginated()` — page and count run concurrently. |
+| File                                                           | Why                                                                                                                                                                                                                |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tango-core/src/migration/sql/0020_search_metadata_only.sql`   | The whole transcript query now lives here: match expression, `matched_terms`, `ts_rank_cd`, `ts_headline`, `ORDER BY`, page + count. Read this first.                                                              |
+| `tango-core/src/migration/sql/0021_transcript_search_perf.sql` | Current version: same body plus a parse-once hoist of the query's lexemes into `v_terms tsquery[]`, so `matched_terms` no longer re-runs `to_tsvector`/`to_tsquery` per matching row. The file header explains it. |
+| `tango-api/src/models/transcripts.rs`                          | Request params and their defaults, `deny_unknown_fields`, `TranscriptCue` (incl. `rank`/`matched_terms` docs), `TranscriptSortBy::as_order_by`.                                                                    |
+| `tango-api/src/routes/search.rs`                               | Thin handlers; `/transcripts/search`, `/search`, `/videos/{id}/transcript`.                                                                                                                                        |
+| `tango-api/src/models/pagination.rs`                           | `validate()` rules and the response envelope.                                                                                                                                                                      |
+| `tango-api/src/services/mod.rs`                                | `paginated()` — page and count run concurrently.                                                                                                                                                                   |
 
 **Caption parsing and storage (the §5/§6 problem)**
 
-| File | Why |
-| --- | --- |
-| `tango-core/src/transcript/dedup.rs` | `deduplicate_blocks` (body), `deduplicate_cues` (drop the rolling repetition), `merge_cues_into_utterances` (join fragments into quotable rows), the overlap matcher, and ~25 tests built from real caption rows. Start here for §6. |
-| `tango-core/src/transcript/vtt.rs` | WebVTT parsing; `ParsedCue`. |
-| `tango-core/src/transcript/runner.rs` | Fetch → parse → dedupe → store; where the dedup is wired in. |
-| `tango-core/src/services/db.rs` | `save_transcript`; cue inserts are batched at 1,000 rows to stay under sqlx's 65,535 bind-parameter limit. |
-| `tango-core/src/entities/transcript.rs` | Entity mapping for the cue table. |
+| File                                    | Why                                                                                                                                                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tango-core/src/transcript/dedup.rs`    | `deduplicate_blocks` (body), `deduplicate_cues` (drop the rolling repetition), `merge_cues_into_utterances` (join fragments into quotable rows), the overlap matcher, and ~25 tests built from real caption rows. Start here for §6. |
+| `tango-core/src/transcript/vtt.rs`      | WebVTT parsing; `ParsedCue`.                                                                                                                                                                                                         |
+| `tango-core/src/transcript/runner.rs`   | Fetch → parse → dedupe → store; where the dedup is wired in.                                                                                                                                                                         |
+| `tango-core/src/services/db.rs`         | `save_transcript`; cue inserts are batched at 1,000 rows to stay under sqlx's 65,535 bind-parameter limit.                                                                                                                           |
+| `tango-core/src/entities/transcript.rs` | Entity mapping for the cue table.                                                                                                                                                                                                    |
 
 **The metadata search, for contrast** — no transcript tier since 0020
 
-| File | Why |
-| --- | --- |
+| File                                                                                                    | Why                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `tango-core/src/migration/m20260101_0020_search_metadata_only.rs` + `sql/0020_search_metadata_only.sql` | Removes the transcript tier from `search_all_hits`; adds `search_transcripts` and `count_transcripts`. Start here for the current shape. |
-| `tango-core/src/migration/m20260101_0011_search_transcripts.rs` | Added the tier that 0020 removes. Kept because its header explains *why* it was separate — worth reading before adding one back. |
-| `tango-core/src/migration/m20260101_0019_search_sort.rs` | The version 0020 derives from; the tier ordering and guarded-CASE sort keys come from here. |
-| `tango-core/src/search.rs` | `SEARCH_FIELDS`, `parse_search_fields`, and the `SearchHit` models. |
-| `tango-api/src/services/transcripts.rs` | Two function calls and no SQL. The only SQL left in the file is the single-video transcript lookup. |
+| `tango-core/src/migration/m20260101_0011_search_transcripts.rs`                                         | Added the tier that 0020 removes. Kept because its header explains _why_ it was separate — worth reading before adding one back.         |
+| `tango-core/src/migration/m20260101_0019_search_sort.rs`                                                | The version 0020 derives from; the tier ordering and guarded-CASE sort keys come from here.                                              |
+| `tango-core/src/search.rs`                                                                              | `SEARCH_FIELDS`, `parse_search_fields`, and the `SearchHit` models.                                                                      |
+| `tango-api/src/services/transcripts.rs`                                                                 | Two function calls and no SQL. The only SQL left in the file is the single-video transcript lookup.                                      |
 
 **Schema**
 
-| File | Why |
-| --- | --- |
-| `tango-core/src/migration/m20260101_000008_subtitle_availability_and_transcript_source.rs` | Creates `video_transcripts` and `video_transcript_documents` with the GIN indexes. |
-| `tango-core/src/migration/m20260101_000007_transcript_cue_search.sql`-era files in `m20260101_000007_transcript_schema_reconciliation.rs` | Earlier reconciliation of the same tables. |
+| File                                                                                                                                      | Why                                                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `tango-core/src/migration/m20260101_000008_subtitle_availability_and_transcript_source.rs`                                                | Creates `video_transcripts` and `video_transcript_documents` with the GIN indexes. |
+| `tango-core/src/migration/m20260101_000007_transcript_cue_search.sql`-era files in `m20260101_000007_transcript_schema_reconciliation.rs` | Earlier reconciliation of the same tables.                                         |
 
 **Docs**
 

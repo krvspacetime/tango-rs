@@ -11,19 +11,19 @@ cargo run -- migrate --status      # list migrations, applied or pending
 curl "http://127.0.0.1:3000/search?q=spider+web"
 ```
 
-| | |
-| --- | --- |
-| `GET /videos` | `page`, `page_size`, `sort_by`, `desc`, `channel_id`, `has_transcript` |
-| `GET /videos/{id}` | |
-| `GET /channels` | `page`, `page_size`, `sort_by`, `desc` |
-| `GET /channels/{id}` | accepts a `UC…` id or an `@handle` |
-| `GET /channels/{id}/stats` | harvest progress: video count, transcripts stored, still pending |
-| `GET /playlists` | `page`, `page_size`, `sort_by`, `desc`, `channel_id` |
-| `GET /playlists/{id}` | |
-| `GET /playlists/{id}/videos` | in playlist order, not sortable |
-| `GET /search` | `q`, `page`, `page_size`, `in`, `substring`, `channel`, `sort_by`, `desc`, `no_fuzzy`, `text_config` |
-| `GET /transcripts/search` | `query` or `q`, `page`, `page_size`, `video_id`, `lang`, `source`, `sort_by`, `require_all` |
-| `GET /videos/{id}/transcript` | the whole deduplicated body |
+|                               |                                                                                                      |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `GET /videos`                 | `page`, `page_size`, `sort_by`, `desc`, `channel_id`, `has_transcript`                               |
+| `GET /videos/{id}`            |                                                                                                      |
+| `GET /channels`               | `page`, `page_size`, `sort_by`, `desc`                                                               |
+| `GET /channels/{id}`          | accepts a `UC…` id or an `@handle`                                                                   |
+| `GET /channels/{id}/stats`    | harvest progress: video count, transcripts stored, still pending                                     |
+| `GET /playlists`              | `page`, `page_size`, `sort_by`, `desc`, `channel_id`                                                 |
+| `GET /playlists/{id}`         |                                                                                                      |
+| `GET /playlists/{id}/videos`  | in playlist order, not sortable                                                                      |
+| `GET /search`                 | `q`, `page`, `page_size`, `in`, `substring`, `channel`, `sort_by`, `desc`, `no_fuzzy`, `text_config` |
+| `GET /transcripts/search`     | `query` or `q`, `page`, `page_size`, `video_id`, `lang`, `source`, `sort_by`, `require_all`          |
+| `GET /videos/{id}/transcript` | the whole deduplicated body                                                                          |
 
 ## Search
 
@@ -35,7 +35,7 @@ one.
 
 **Transcripts are not searched here.** They have their own endpoint,
 [`GET /transcripts/search`](#get-transcriptssearch), because they are a separate
-body of text that answers a different question — *where was this said* — and
+body of text that answers a different question — _where was this said_ — and
 because whether a video was findable by what was said in it used to depend on
 which videos happened to have been fetched. `in=transcript` is refused like any
 other unknown field.
@@ -49,17 +49,17 @@ curl "http://127.0.0.1:3000/search?q=spider&sort_by=published_at&desc=false"
 curl "http://127.0.0.1:3000/search?q=spider&channel=UCHnyfMqiRRG1u-2MsSQLbXA&page=2"
 ```
 
-| Parameter | Default | Notes |
-| --- | --- | --- |
-| `q` | — | Required. `"quoted phrases"`, `OR`, and `-negation`. 3–100 characters |
-| `in` | `title,description,tags` | Comma separated. Which metadata may match. `transcript` is not accepted |
-| `substring` | `false` | Literal matching over `in`, skipping the text index |
-| `sort_by` | `relevance` | `relevance`, `published_at`, `title` |
-| `desc` | `true` | Descending. Meaningless for `relevance` |
-| `channel` | — | A `UC…` id |
-| `no_fuzzy` | `false` | Drop the typo-tolerant tier |
-| `text_config` | `english` | Advisory — see below |
-| `page`, `page_size` | `1`, `24` | |
+| Parameter           | Default                  | Notes                                                                   |
+| ------------------- | ------------------------ | ----------------------------------------------------------------------- |
+| `q`                 | —                        | Required. `"quoted phrases"`, `OR`, and `-negation`. 3–100 characters   |
+| `in`                | `title,description,tags` | Comma separated. Which metadata may match. `transcript` is not accepted |
+| `substring`         | `false`                  | Literal matching over `in`, skipping the text index                     |
+| `sort_by`           | `relevance`              | `relevance`, `published_at`, `title`                                    |
+| `desc`              | `true`                   | Descending. Meaningless for `relevance`                                 |
+| `channel`           | —                        | A `UC…` id                                                              |
+| `no_fuzzy`          | `false`                  | Drop the typo-tolerant tier                                             |
+| `text_config`       | `english`                | Advisory — see below                                                    |
+| `page`, `page_size` | `1`, `24`                |                                                                         |
 
 ### Sorting
 
@@ -131,12 +131,11 @@ drawn from — the same query by construction, so the two cannot drift apart.
 
 **A video never appears twice in one result set.** Each weaker tier suppresses
 itself against every stronger one. That was true for transcripts from the start
-and for the fuzzy tier against descriptions and tags — but *not* against a title
+and for the fuzzy tier against descriptions and tags — but _not_ against a title
 full-text match, which made `?in=title` return each matching video twice:
 `Spider-Man` tokenises to both `spider-man` and `spider`, so most titles that
 matched by full text also matched by trigram. On a corpus of 8,748 videos,
-`?q=spider&in=title` returned 78 rows for 41 distinct videos. Fixed in migration
-0019.
+`?q=spider&in=title` returned 78 rows for 41 distinct videos. Fixed in migration 0019.
 
 **`in` refuses a field it does not know.** A misspelled field is a `400` with
 the valid list, not a silently narrower search — a narrower search that finds
@@ -147,7 +146,7 @@ any other unknown field rather than ignored.
 **Transcripts left this endpoint in migration 0020.** `in=transcript` used to
 select a tier that searched `video_transcript_documents`, which made two things
 true that should not have been. Whether a query could find a video by what was
-*said* in it depended on which videos happened to have been fetched — 40 of
+_said_ in it depended on which videos happened to have been fetched — 40 of
 8,748 on the dev corpus — so the same query returned different results as
 fetching progressed. And it ranked its seek position differently from
 `/transcripts/search`, so the two endpoints could point the same video at two
@@ -156,7 +155,7 @@ transcript; the query behind it is `search_transcripts()` in the database rather
 than a string built per request.
 
 What that costs: `?q=root+canal` returns five videos on the dev corpus and all
-five are findable *only* in their transcripts, so `/search` now returns nothing
+five are findable _only_ in their transcripts, so `/search` now returns nothing
 for it. They are still one request away —
 `/transcripts/search?q=root+canal` — which is the point of the split.
 
@@ -168,7 +167,7 @@ unknown `sort_by` key has always done. A mistyped number names itself too
 does not say which parameter it was reading.
 
 Every query parameter on every endpoint is `deny_unknown_fields`. The trade is
-that a client sending a parameter a *newer* server added gets a 400 from an older
+that a client sending a parameter a _newer_ server added gets a 400 from an older
 one; for a read-only API with one client that is worth it, and a version prefix
 in the path would be the answer if that changed.
 
@@ -229,6 +228,12 @@ looks for a fragment holding every term, finds none in a one-of-three cue, and f
 back to the opening words — which is how a cue containing "root" came back with a
 snippet that did not.
 
+One thing is deliberately _not_ stripped: YouTube's `[ __ ]` redaction marker, which
+stands in for a censored expletive. A caption reads `when you [ __ ] with us like
+this`; the marker is kept in both `content` and `snippet`, so the censored word
+does not silently disappear and run the words around it together. The snippet reads
+`when you [ __ ] with us like this, I'm not »rooting« for you`.
+
 Cues are stored as quotable utterances, not caption lines. Two things happen on
 the way in. YouTube's captions roll — each cue restates the whole of the one
 before it and appends the words just spoken — so the raw rows put every phrase in
@@ -240,8 +245,8 @@ a fifteen second cap, or a silence over 2.5 seconds.
 
 On the 40-video sample that took 193,495 raw rows to 33,938 stored ones, with a
 median length of sixteen words rather than six. A result is now something you can
-read: `?q=racing` returns *"But even before pod racing, like speeder bikes were
-thick, dude."* rather than *"race."*.
+read: `?q=racing` returns _"But even before pod racing, like speeder bikes were
+thick, dude."_ rather than _"race."_.
 
 Spans are exact rather than invented: an utterance runs from the first cue's
 `start_ms` to the last one's `end_ms`, so `url` seeks to the words and stopping
@@ -257,13 +262,13 @@ can still open on the tail of the sentence before it.
 
 ## Configuration
 
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `PORT` | `3000` | |
-| `HOST` | `127.0.0.1` | |
-| `DB_URL` | - | The whole connection string, exactly as the CLI reads it |
-| `TANGO_PROFILE` | — | Reads `DB_URL_<PROFILE>`, the CLI's `--profile` convention |
-| `RUST_LOG` | `tango_api=info` | |
+| Variable        | Default          | Notes                                                      |
+| --------------- | ---------------- | ---------------------------------------------------------- |
+| `PORT`          | `3000`           |                                                            |
+| `HOST`          | `127.0.0.1`      |                                                            |
+| `DB_URL`        | -                | The whole connection string, exactly as the CLI reads it   |
+| `TANGO_PROFILE` | —                | Reads `DB_URL_<PROFILE>`, the CLI's `--profile` convention |
+| `RUST_LOG`      | `tango_api=info` |                                                            |
 
 No `.env` of its own is needed: both tools walk up from the working directory
 for the project's, so one file configures both. Every setting can equally come
