@@ -57,22 +57,48 @@ pub fn sanitize_word(word: &str) -> String {
 /// of them as equal would let unrelated blocks merge and silently lose words:
 /// `["... one two", "-- one two"]` shares a leading empty key, so the whole of
 /// the second block matches the tail of the first and the result is `"one two"`.
-/// The reference fixed this the same way; see the note above on the port.
+///
+/// A punctuation-only word matches another punctuation-only word only when
+/// they are *literally the same token*. Both sanitise to the empty string, so
+/// comparing keys alone would let `...` merge with `--` and swallow a whole
+/// block - but it would also stop YouTube's `[ __ ]` redaction marker, which
+/// splits into three such tokens (`[`, `__`, `]`), from ever matching itself.
+///
+/// That second failure is not theoretical. With the strict rule, a rolling
+/// caption whose restatement *begins* with a redaction marker found no overlap
+/// at all, so the restatement survived whole - and then the utterance merge
+/// joined the copies into a single cue that said the same phrase three times.
+/// Measured on the sample, `ts_rank_cd` counts occurrences, so that cue also
+/// ranked first for `dark root basin`: a dedup bug presenting as a relevance
+/// problem.
+///
+/// So: non-empty keys compare by key, empty ones by raw token.
+fn tokens_match(a_raw: &str, a_key: &str, b_raw: &str, b_key: &str) -> bool {
+    if a_key.is_empty() {
+        a_key == b_key && a_raw.eq_ignore_ascii_case(b_raw)
+    } else {
+        a_key == b_key
+    }
+}
+
 fn overlap_words(tail: &[&str], head: &[&str]) -> usize {
     let window = tail.len().min(head.len());
-    let clean_tail: Vec<String> = tail[tail.len() - window..]
+    let tail_pairs: Vec<(&str, String)> = tail[tail.len() - window..]
         .iter()
-        .map(|w| sanitize_word(w))
+        .map(|w| (*w, sanitize_word(w)))
         .collect();
-    let clean_head: Vec<String> = head[..window].iter().map(|w| sanitize_word(w)).collect();
+    let head_pairs: Vec<(&str, String)> = head[..window]
+        .iter()
+        .map(|w| (*w, sanitize_word(w)))
+        .collect();
 
     (1..=window)
         .rev()
         .find(|k| {
-            clean_tail[clean_tail.len() - k..]
+            tail_pairs[tail_pairs.len() - k..]
                 .iter()
-                .zip(&clean_head[..*k])
-                .all(|(t, h)| !t.is_empty() && t == h)
+                .zip(&head_pairs[..*k])
+                .all(|(a, b)| tokens_match(a.0, &a.1, b.0, &b.1))
         })
         .unwrap_or(0)
 }
@@ -423,16 +449,46 @@ mod tests {
     }
 
     #[test]
-    fn a_redaction_marker_does_not_bridge_two_restatements() {
-        // The same hazard in the shape this corpus actually has: YouTube's
-        // auto-captions emit "[ __ ]" for a censored word, and its three tokens
-        // all sanitize to empty. 1,330 stored cues contain one.
+    fn a_redaction_marker_still_bridges_a_restatement() {
+        // The counterpart to `punctuation_only_tokens_never_match`. A real
+        // restatement that begins with YouTube's `[ __ ]` marker: the marker
+        // sanitises to nothing, and when empty keys were refused outright this
+        // found no overlap at all and kept both copies.
         assert_eq!(
             deduplicate_blocks(&blocks(&[
                 "and it was so [ __ ] good.",
                 "[ __ ] good. And it was",
             ])),
-            "and it was so [ __ ] good. [ __ ] good. And it was"
+            "and it was so [ __ ] good. And it was"
+        );
+    }
+
+    #[test]
+    fn a_rolling_restatement_behind_a_redaction_marker_collapses() {
+        // The exact shape that put "you can't help but like root for" three
+        // times inside one stored cue, in `cCVWQMxGE68` at 7356s. The
+        // restatement opens with the marker, so the strict rule missed it, and
+        // the utterance merge then joined the surviving copies together.
+        assert_eq!(
+            deduplicate_blocks(&blocks(&[
+                "[ __ ] you can't help but like root for",
+                "[ __ ] you can't help but like root for these characters",
+            ])),
+            "[ __ ] you can't help but like root for these characters"
+        );
+    }
+
+    #[test]
+    fn different_punctuation_marks_still_do_not_merge() {
+        // The case the guard exists for, now that identical marks are allowed:
+        // `...` and `--` are both empty keys but not the same token.
+        assert_eq!(
+            deduplicate_blocks(&blocks(&["... one two", "-- one two"])),
+            "... one two -- one two"
+        );
+        assert_eq!(
+            deduplicate_blocks(&blocks(&["... one two", "... one three"])),
+            "... one two ... one three"
         );
     }
 

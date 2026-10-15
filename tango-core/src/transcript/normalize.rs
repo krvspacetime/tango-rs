@@ -126,9 +126,35 @@ pub fn normalize_caption_text(text: &str) -> String {
         .collect();
 
     out = replace_speaker_chevrons(&out);
+    out = remove_redaction_markers(&out);
     out = remove_stage_directions(&out);
 
     collapse_whitespace(&out)
+}
+
+/// Removes YouTube's `[ __ ]` redaction marker.
+///
+/// Not on the stage-direction keyword list, because it is not a stage direction:
+/// it is what the auto-captions substitute for a word they would not write down.
+/// 1,330 of the sample's cues carry one, and it is worth removing for three
+/// reasons.
+///
+/// It is not speech, so it has no business in the index. It splits into three
+/// whitespace tokens that all sanitize to nothing, so it sits in the text as a
+/// barrier to overlap detection - which is how a restatement that began with a
+/// redaction marker survived deduplication and ended up three times inside one
+/// stored cue. And it is invisible in a snippet that otherwise reads cleanly:
+/// *"you can't help but like root for"* followed by *"[ __ ] you can't help but
+/// like root for"*.
+///
+/// What is lost is the fact that a word was censored, which the index could not
+/// have searched for anyway - the censored word itself is already gone.
+fn remove_redaction_markers(text: &str) -> String {
+    // Replaced with a space rather than deleted, because the marker can sit at
+    // the start or end of a cue as well as between words, and `collapse_whitespace`
+    // afterwards tidies either case. Deleting outright would join the words
+    // either side of it together.
+    text.replace("[ __ ]", " ")
 }
 
 /// `>> Speaker:` becomes a space, not nothing.
@@ -341,6 +367,25 @@ mod tests {
     fn a_keyword_must_follow_the_bracket_immediately() {
         // Faithful to the reference, which does not tolerate a leading space.
         assert_eq!(normalize_caption_text("a [ Music] b"), "a [ Music] b");
+    }
+
+    #[test]
+    fn a_redaction_marker_is_removed() {
+        // YouTube's stand-in for a censored word. It is not speech, and it
+        // sanitizes to nothing, so leaving it in both pollutes the index and
+        // blocks overlap detection.
+        assert_eq!(
+            normalize_caption_text("you can't [ __ ] root for"),
+            "you can't root for"
+        );
+        assert_eq!(
+            normalize_caption_text("[ __ ] you can't root for"),
+            "you can't root for"
+        );
+        assert_eq!(
+            normalize_caption_text("when you [ __ ] with us like this"),
+            "when you with us like this"
+        );
     }
 
     #[test]
