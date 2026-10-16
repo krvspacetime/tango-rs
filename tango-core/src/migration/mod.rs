@@ -11,6 +11,14 @@
 //! Migrations are historical. `m20260101_000001_create_schema` deliberately does
 //! not contain the columns added by 0002 and 0003, so that replaying the
 //! sequence against an existing database reproduces the real order of change.
+//!
+//! Released migrations are frozen. `migrations.lock` records a SHA-256 of every
+//! SQL file at release time, and `tests/migration_lock.rs` fails when one
+//! changes: the ledger records a migration's *name*, never its content, so an
+//! edit to a released migration is invisible at runtime - every deployed
+//! database keeps the old behaviour while a fresh replay produces something
+//! else. A migration that is not in the lock yet is unreleased and may still
+//! change.
 
 use sea_orm_migration::prelude::*;
 

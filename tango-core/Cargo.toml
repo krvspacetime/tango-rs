@@ -23,3 +23,8 @@ sea-orm-migration = { version = "2.0.3", default-features = false, features = ["
 tokio = { version = "1.52.3", features = ["full"] }
 reqwest = { version = "0.12", features = ["json"] }
 chrono = { version = "0.4.45", features = ["serde"] }
+
+[dev-dependencies]
+# Only for `tests/migration_lock.rs`, which hashes the released migration SQL.
+# Not a runtime dependency: nothing in the library hashes anything.
+sha2 = "0.10"
