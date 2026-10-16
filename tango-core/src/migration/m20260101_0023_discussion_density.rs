@@ -12,12 +12,16 @@ use sea_orm_migration::prelude::*;
 /// a thing the utterance merge in f5aa277 had already removed from storage.
 ///
 /// `require_all` demanded every term in the same cue, so `dark root basin`
-/// returned nothing despite every video containing the phrase eventually - no
-/// sixteen-word utterance holds all three words. It is now satisfied by the
-/// video's deduplicated body, which can hold all three wherever they were said,
-/// and falls back to any-term only when no video satisfies it. Falling back is
-/// deliberate: an empty page for a phrase a video does discuss is the worse
-/// failure, and `matched_terms` reports which branch was taken.
+/// returned nothing - not because no video says those words, but because no
+/// sixteen-word utterance holds all three at once. It is now satisfied by the
+/// video's deduplicated body, where the terms can actually co-occur, while the
+/// cue scan stays any-term so a video that discusses the phrase returns its
+/// cues with `matched_terms` naming how much of it each one carries.
+///
+/// An earlier draft fell back to any-term when nothing satisfied the strict
+/// query and was removed: silently returning the whole loose set is the failure
+/// the flag exists to prevent. `total = 0` is predictable, whereas a total that
+/// means something else depending on whether the phrase exists is not.
 ///
 /// Both functions resolve the scan through `transcript_scan_query`, because a
 /// page and its total disagreeing about which query ran is a defect that would
