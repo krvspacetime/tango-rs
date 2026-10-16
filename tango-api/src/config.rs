@@ -80,3 +80,40 @@ fn resolve_db_url() -> (String, Option<String>) {
 fn optional(key: &str, default: &str) -> String {
     env::var(key).unwrap_or_else(|_| default.to_string())
 }
+
+/// Loads the first `.env` found walking up from the working directory.
+///
+/// `dotenvy::dotenv()` reads only the current directory, and this API lives in a
+/// subdirectory of the project that owns the `.env`. Without the walk, running
+/// `cargo run` from `tango-api/` - the obvious thing to do - cannot see the
+/// database the CLI writes, and fails with "DB_USERNAME must be set" while the
+/// value is sitting one directory up.
+///
+/// The CLI does the same, so one `.env` configures both as documented. This is
+/// public, and lives here rather than in the binary, because a downstream
+/// project's server needs exactly the same walk: a project that copied this
+/// into its own `main.rs` would drift to a `dotenv()` that only sees its own
+/// directory the first time someone reorganises it.
+pub fn load_env() {
+    let mut dir = env::current_dir().ok();
+    while let Some(candidate) = dir {
+        let path = candidate.join(".env");
+        if path.is_file() {
+            // Not swallowed: a malformed .env is the most likely reason the
+            // database settings are missing, and failing quietly here is what
+            // makes that hard to see.
+            if let Err(e) = dotenvy::from_path(&path) {
+                eprintln!("[config] could not read {}: {e}", path.display());
+            } else {
+                eprintln!("[config] loaded {}", path.display());
+            }
+            return;
+        }
+        dir = candidate.parent().map(|p| p.to_path_buf());
+    }
+
+    // Nothing found, which is not an error on its own: every setting can also
+    // come from the real environment, and the resulting message is about a
+    // missing DB_URL rather than a missing file, which is more useful.
+    let _ = dotenvy::dotenv();
+}

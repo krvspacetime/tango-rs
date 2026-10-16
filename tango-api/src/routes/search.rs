@@ -82,7 +82,7 @@ async fn get_transcript(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Params(params): Params<TranscriptSelector>,
-) -> Result<Json<crate::models::transcripts::TranscriptDocument>, ApiError> {
+) -> Result<Json<TranscriptDocument>, ApiError> {
     ServiceContext::new(state.pool.clone())
         .transcripts()
         .document(

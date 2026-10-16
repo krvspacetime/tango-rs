@@ -1,21 +1,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::http::StatusCode;
-use sea_orm::DatabaseConnection;
 use tokio::signal;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-mod config;
-mod db;
-mod errors;
-mod extract;
-mod models;
-mod routes;
-mod services;
+// The server is a thin shell around the library: everything a *different*
+// project would also need - configuration, connection setup, the routes, the
+// shared `AppState` - lives in `lib.rs`, and `router()` is the stock surface
+// as a value a project can merge its own routes into. What remains here is
+// what only the stock binary does: parse its two arguments, choose the
+// trace/timeout layers, bind a listener.
+use tango_api::{AppState, config, db, router};
 
 const USAGE: &str = "\
 tango-api - read-only HTTP view of the database tango-rs writes
@@ -32,16 +30,6 @@ ENVIRONMENT:
     TANGO_PROFILE             selects DB_URL_<PROFILE>
     RUST_LOG                   log filter (default tango_api=info)
 ";
-
-/// A read-only HTTP view of the database `tango-rs` writes.
-///
-/// The pool is shared and wrapped in an `Arc` so every handler clones a handle
-/// rather than opening a connection - which is what exhausts a managed
-/// instance's connection limit.
-#[derive(Clone)]
-pub struct AppState {
-    pub pool: DatabaseConnection,
-}
 
 /// `migrate` and `migrate --status`.
 ///
@@ -91,8 +79,8 @@ async fn run_migrate(config: &config::Config) -> Result<(), Box<dyn std::error::
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Loads the project's .env by walking up from here. See `load_env`.
-    load_env();
+    // Loads the project's .env by walking up from here. See `config::load_env`.
+    config::load_env();
     let config = config::Config::load();
 
     // Checked before the logging setup, so a one-shot command does not
@@ -130,11 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = Arc::new(AppState { pool });
 
-    let app = Router::new()
-        .merge(routes::videos::router())
-        .merge(routes::channels::router())
-        .merge(routes::playlists::router())
-        .merge(routes::search::router())
+    let app = router()
         // A search across a large transcript corpus is not instant, and a client
         // that cannot tell a slow query from a dead server will retry into a
         // pile-up.
@@ -174,39 +158,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     Ok(())
-}
-
-/// Loads the first `.env` found walking up from the working directory.
-///
-/// `dotenvy::dotenv()` reads only the current directory, and this API lives in a
-/// subdirectory of the project that owns the `.env`. Without the walk, running
-/// `cargo run` from `tango-api/` - the obvious thing to do - cannot see the
-/// database the CLI writes, and fails with "DB_USERNAME must be set" while the
-/// value is sitting one directory up.
-///
-/// The CLI does the same, so one `.env` configures both as documented.
-fn load_env() {
-    let mut dir = std::env::current_dir().ok();
-    while let Some(candidate) = dir {
-        let path = candidate.join(".env");
-        if path.is_file() {
-            // Not swallowed: a malformed .env is the most likely reason the
-            // database settings are missing, and failing quietly here is what
-            // makes that hard to see.
-            if let Err(e) = dotenvy::from_path(&path) {
-                eprintln!("[config] could not read {}: {e}", path.display());
-            } else {
-                eprintln!("[config] loaded {}", path.display());
-            }
-            return;
-        }
-        dir = candidate.parent().map(|p| p.to_path_buf());
-    }
-
-    // Nothing found, which is not an error on its own: every setting can also
-    // come from the real environment, and the resulting message is about a
-    // missing DB_URL rather than a missing file, which is more useful.
-    let _ = dotenvy::dotenv();
 }
 
 async fn shutdown_signal() {
