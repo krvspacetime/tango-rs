@@ -22,7 +22,8 @@ curl "http://127.0.0.1:3000/search?q=spider+web"
 | `GET /playlists/{id}`         |                                                                                                      |
 | `GET /playlists/{id}/videos`  | in playlist order, not sortable                                                                      |
 | `GET /search`                 | `q`, `page`, `page_size`, `in`, `substring`, `channel`, `sort_by`, `desc`, `no_fuzzy`, `text_config` |
-| `GET /transcripts/search`     | `query` or `q`, `page`, `page_size`, `video_id`, `lang`, `source`, `sort_by`, `require_all`          |
+| `GET /transcripts/search` | `query` or `q`, `page`, `page_size`, `video_id`, `lang`, `source`, `sort_by`, `require_all`, `exact` |
+| `GET /transcripts/search/video/{id}` | `query` or `q`, `lang`, `source` |
 | `GET /videos/{id}/transcript` | the whole deduplicated body                                                                          |
 
 ## Search
@@ -201,26 +202,81 @@ at 30 seconds rather than holding a connection open indefinitely.
 
 ### `GET /transcripts/search`
 
-Every row is one cue, and every cue is searchable. Two fields say why a row is
-where it is:
+Every row is one cue, and every cue is searchable. Three fields say why a row is
+where it is, and `sort_by=rank` (the default) reads them in this order:
 
 - **`matched_terms`** — how many of the query's terms this cue contains, stopwords
-  excluded. This is the relevance number, and `sort_by=rank` (the default) sorts on
-  it first.
+  excluded. A cue that satisfies two of three terms is a better answer than one that
+  satisfies one, which a single float cannot say.
+- **`context_matches`** — how many matching cues sit within ±300 seconds of this one,
+  in the same video and track. This is the discussion signal: a passage in the middle
+  of a conversation about the term outranks the same term dropped into an unrelated
+  aside, and — unlike `rank` — a speaker repeating the word cannot inflate it.
+
+  The window is five minutes, and the width is the point. At ±30 s it nearly did
+  not discriminate: each video's window peaked at 2 while some videos had 18
+  matching cues, so most rows scored 1 and this tie-break was close to arbitrary.
+  At ±300 s the top of the range appears — a handful of passages in a two-hour
+  podcast carry ten or more mentions, which is what "this segment is about the
+  term" looks like in this corpus. Thirty seconds was measuring whether the
+  *speaker* said it twice in one breath, a thing the utterance merge already
+  removed from the stored rows.
 - **`rank`** — cover density from `ts_rank_cd`: how tightly the matched terms sit
-  together. A tie-break, and only a tie-break.
+  together. Kept, but the lowest of the three. For a single-term query it is little
+  more than how often the speaker said the word, which is why it no longer leads:
+  `?q=racing` used to open on _"race, race, race, race"_, because the speaker
+  stuttered the word four times.
 
 They are separate because one float cannot carry the distinction. `dark root basin`
-returned 497 cues, none of which contained "basin" and none of which contained both
+returned 165 cues, none of which contained "basin" and none of which contained both
 "dark" and "root", so every row satisfied exactly one term and every row scored an
 identical `1e-20` — the old ordering was arbitrary, and a caller could not tell from
 the response that a one-of-three match had been returned at all. Reading
 `matched_terms` answers the question the score could not.
 
-`require_all` (default `false`) decides what counts as a hit: any term, or all of
-them in the same cue. It stays off by default because a cue is a sentence — asking
-one to hold three specific words finds almost nothing, and `require_all=true` on
-`dark root` returns 0 cues, since no cue in the sample holds both.
+`require_all` (default `false`) requires the video's transcript to contain every
+term — **anywhere in it**, not in one utterance. This changed in migration 0023 and
+the change matters: a cue is a snippet of a sentence, so `dark root basin` used to
+return 0 cues while every video contained those words spread across several. The
+test is now made against the deduplicated transcript body and the cue scan stays
+any-term, so a qualifying video returns its cues with `matched_terms` saying how much
+of the query each one holds. There is deliberately no fallback to any-term — if no
+video satisfies it, the answer is 0 cues rather than the whole loose set.
+
+`exact` (default `false`) requires the query's words literally and adjacently. The
+stored index is stemmed, so `racing` is otherwise satisfied by `race` and `races`;
+with `exact=true` the literal phrase is required as well, and the snippet is
+headlined against that literal phrase rather than the stemmed one, so it highlights
+the term that was actually asked for. On the sample, `?q=racing` returns 121 cues and
+`?q=racing&exact=true` returns 53. A query of pure stopwords (`?q=the`) still
+returns nothing, because the stemmed index that drives the scan has no term to
+start from.
+
+### `GET /transcripts/search/video/{id}`
+
+Every matching cue in one video, for the "N more matches in this video" row below a
+result. Not paginated — it returns one video's matching cues — and it takes the
+same `query`, `lang` and `source` parameters the list endpoint takes.
+
+```json
+[
+  {
+    "cue_index": 112, "start_ms": 806079, "end_ms": 818710,
+    "content": "That's crazy. 2017, three years before the dark times...",
+    "snippet": "three years before the »dark« times of uh postco uh they set a goal",
+    "matched_terms": 1, "moment": 1,
+    "url": "https://www.youtube.com/watch?v=vfC-2HiPQcQ&t=806s"
+  }
+]
+```
+
+`moment` is a running number over the video: cues more than ten seconds apart begin
+a new one, so the rolling repeats that cluster around a single mention share a
+number and can be grouped by the caller without recomputing the gap. `video_id` on
+the list endpoint already returns a video's matching cues; this adds the moment
+numbering and a page size that is one video's worth rather than the caller's.
+
+Responses are capped at 200 cues.
 
 `snippet` is built from the query that decided the match, so it always contains the
 highlighted term. Headlined against the all-term query it did not: `ts_headline`

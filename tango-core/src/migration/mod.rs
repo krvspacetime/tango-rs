@@ -41,6 +41,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_0019_search_sort::Migration),
             Box::new(m20260101_0020_search_metadata_only::Migration),
             Box::new(m20260101_0021_transcript_search_perf::Migration),
+            Box::new(m20260101_0022_transcript_search_relevance::Migration),
+            Box::new(m20260101_0023_discussion_density::Migration),
         ]
     }
 }
@@ -97,3 +99,5 @@ pub mod m20260101_0018_search_fields;
 pub mod m20260101_0019_search_sort;
 pub mod m20260101_0020_search_metadata_only;
 pub mod m20260101_0021_transcript_search_perf;
+pub mod m20260101_0022_transcript_search_relevance;
+pub mod m20260101_0023_discussion_density;

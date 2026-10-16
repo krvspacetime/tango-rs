@@ -12,7 +12,10 @@ use crate::{
     models::{
         pagination::PaginatedResponse,
         search::SearchParams,
-        transcripts::{TranscriptCue, TranscriptParams, TranscriptSource},
+        transcripts::{
+            ListTranscriptParams, TranscriptCue, TranscriptDocument, TranscriptMoment,
+            TranscriptParams, TranscriptSource,
+        },
     },
     services::{ServiceContext, search::SearchResponse},
 };
@@ -21,6 +24,10 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/search", get(search))
         .route("/transcripts/search", get(search_transcripts))
+        .route(
+            "/transcripts/search/video/{id}",
+            get(search_video_transcript),
+        )
         .route("/videos/{id}/transcript", get(get_transcript))
 }
 
@@ -56,6 +63,21 @@ struct TranscriptSelector {
 }
 
 /// The whole transcript of one video, as prose rather than cues.
+/// Every match in one video, for the "N more matches in this video" row below a
+/// search result. Not paginated - one video's matching cues, each carrying the
+/// moment it belongs to.
+async fn search_video_transcript(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Params(params): Params<TranscriptParams>,
+) -> Result<Json<Vec<TranscriptMoment>>, ApiError> {
+    let results = ServiceContext::new(state.pool.clone())
+        .transcripts()
+        .video(&id, ListTranscriptParams::from(params))
+        .await?;
+    Ok(Json(results))
+}
+
 async fn get_transcript(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,

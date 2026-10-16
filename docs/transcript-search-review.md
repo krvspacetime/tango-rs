@@ -268,7 +268,7 @@ So the questions for you are:
 
 ## 7. Ranking: what `ts_rank_cd` actually does here
 
-Current ordering is `matched_terms DESC, rank DESC, start_ms ASC`, where
+The ordering was `matched_terms DESC, rank DESC, start_ms ASC`, where
 `matched_terms` counts query lexemes the cue satisfies and `rank` is
 `ts_rank_cd(t.tsv, match_expr)`.
 
@@ -306,12 +306,15 @@ spacing ignored**. Consequences:
 For multi-term queries cover density _is_ real: `dark & root` once each scores
 0.1 when adjacent and 0.0125 with seven words between.
 
-**Questions for you.** Is there anything in Postgres that ranks a single-term
-match by anything other than occurrence count? And is "how many times did the
-speaker say it" a signal you would keep as a tie-break, or is it noise dressed
-as precision? We currently lean toward dropping `rank` from the ordering
-entirely once passages exist (§8), because a passage has a better integer signal:
-how many matches fall inside a 30-second window.
+**Resolved.** The default order is now
+`matched_terms DESC, context_matches DESC, rank DESC, start_ms ASC`, where
+`context_matches` is the number of matching cues within ±30 s of the row in the
+same video and track — the "matches inside a 30-second window" integer §8
+proposed, applied as a tie-break rather than by clustering cues into passages.
+`rank` is kept only below it, so a stutter can no longer lead a single-term
+query. A `?exact=true` opt-in also requires the query's words literally and
+adjacently, so `racing` stops matching `race` (121 cues → 53 on the sample).
+Implemented in `0022_transcript_search_relevance.sql`.
 
 ## 8. The unit of result: cue versus passage
 
@@ -364,10 +367,11 @@ snippets now read `when you [ __ ] with us like this, I'm not »rooting« for yo
    sentence boundaries; or accept that ASR output has no sentence structure and
    stop trying to reconstruct sentences. We lean towards the former but have not
    measured what it would buy beyond tidier cutting.
-2. **Result unit and ranking** — §7, §8. Rank by match-count-per-utterance and
-   drop `ts_rank_cd`? Our cue rows are now ~16 words rather than 6, so the case
-   for clustering several into a larger passage is weaker than it was — is it
-   needed at all, or is one utterance the right unit?
+2. **Result unit and ranking** — §7, §8. Ranking is settled (§7): rank by
+   match-count-per-utterance, then by how many matches fall in a 30-second window,
+   and keep `ts_rank_cd` below both. Still open is the unit — our cue rows are now
+   ~16 words rather than 6, so is one utterance the right result, or should several
+   be clustered into a passage?
 3. **Unify the two implementations** — §3. Should `search_all_hits()`'s transcript
    tier call the same query as `/transcripts/search`, so "which cue is best" is
    defined once? Note B's function bodies live in migrations, which makes editing

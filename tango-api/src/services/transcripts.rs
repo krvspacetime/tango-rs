@@ -3,7 +3,7 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use crate::errors::ApiError;
 use crate::models::pagination::PaginatedResponse;
 use crate::models::transcripts::{
-    ListTranscriptParams, TranscriptCue, TranscriptDocument, TranscriptSortBy,
+    ListTranscriptParams, TranscriptCue, TranscriptDocument, TranscriptMoment, TranscriptSortBy,
 };
 use crate::services::{ServiceContext, paginated};
 
@@ -85,6 +85,7 @@ impl<'a> TranscriptsService<'a> {
         });
         values.push(params.sort_by.as_column().into());
         values.push(params.sort_desc.into());
+        values.push(params.exact.into());
 
         // Built by name rather than sliced. The two functions take the same
         // filters in a different order and a different number of them - the
@@ -105,6 +106,7 @@ impl<'a> TranscriptsService<'a> {
                 Some(source) => source.as_str().to_string().into(),
                 None => sea_orm::Value::String(None),
             },
+            params.exact.into(),
         ];
 
         paginated(
@@ -114,7 +116,7 @@ impl<'a> TranscriptsService<'a> {
                     .db
                     .query_all_raw(Statement::from_sql_and_values(
                         DbBackend::Postgres,
-                        "SELECT * FROM public.search_transcripts($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                        "SELECT * FROM public.search_transcripts($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                         values.clone(),
                     ))
                     .await?;
@@ -128,7 +130,7 @@ impl<'a> TranscriptsService<'a> {
                     .db
                     .query_one_raw(Statement::from_sql_and_values(
                         DbBackend::Postgres,
-                        "SELECT public.count_transcripts($1, $2, $3, $4, $5) AS count",
+                        "SELECT public.count_transcripts($1, $2, $3, $4, $5, $6) AS count",
                         count_values.clone(),
                     ))
                     .await?;
@@ -196,5 +198,53 @@ impl<'a> TranscriptsService<'a> {
             duration_ms: row.try_get("", "duration_ms")?,
             updated_at: row.try_get("", "updated_at")?,
         }))
+    }
+
+    /// Every matching cue in one video, for the "N more matches in this video"
+    /// row below a result. Each carries a `moment` number: cues more than ten
+    /// seconds apart begin a new moment, so a client can group the rolling
+    /// repeats around one mention without recomputing the gap itself.
+    ///
+    /// The `video_id` filter on `search` already lists a video's matching cues;
+    /// this adds only the moment numbering, at a page size that is one video's
+    /// worth rather than the caller's.
+    pub async fn video(
+        &self,
+        video_id: &str,
+        params: ListTranscriptParams,
+    ) -> Result<Vec<TranscriptMoment>, ApiError> {
+        if params.query.trim().is_empty() {
+            return Err(ApiError::BadRequest(
+                "a search term is required, as ?query= or ?q=".to_string(),
+            ));
+        }
+
+        let values = vec![
+            video_id.to_string().into(),
+            params.query.clone().into(),
+            match &params.lang {
+                Some(lang) => lang.clone().into(),
+                None => sea_orm::Value::String(None),
+            },
+            match params.source {
+                Some(source) => source.as_str().to_string().into(),
+                None => sea_orm::Value::String(None),
+            },
+        ];
+
+        let rows = self
+            .ctx
+            .db
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT * FROM public.search_video_transcript($1, $2, $3, $4)",
+                values,
+            ))
+            .await?;
+
+        rows.iter()
+            .map(TranscriptMoment::from_row)
+            .collect::<Result<Vec<_>, sea_orm::DbErr>>()
+            .map_err(ApiError::from)
     }
 }
