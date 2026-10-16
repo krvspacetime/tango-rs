@@ -19,10 +19,6 @@ name = "tango-rs"
 version = "0.1.0"
 edition = "2024"
 description = "Harvest YouTube metadata into PostgreSQL, and search it"
-# No `license` field yet. tango-api descends from krvspacetime/eza-rs, which
-# carries no license of its own, so picking one is a decision to make
-# deliberately rather than a default to inherit.
-
 [dependencies]
 tango-core = { path = "tango-core" }
 anyhow = "1"
