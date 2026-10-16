@@ -14,6 +14,8 @@ see [todo.md](todo.md).
 - [playlist](#playlist)
 - [channel](#channel)
 - [search](#search)
+- [search-transcripts](#search-transcripts)
+- [status](#status)
 - [bootstrap](#bootstrap)
 - [migrate](#migrate)
 - [doctor](#doctor)
@@ -560,10 +562,10 @@ by what was *said* in it depended on which videos happened to have been fetched,
 and this command ranked a seek position differently from
 `GET /transcripts/search`, so the two could disagree about the same video.
 
-**That leaves the CLI without transcript search.** `GET /transcripts/search` and
-the `search_transcripts()` function behind it are the only way in, and no
-`tango-rs` subcommand calls them yet. See the open item at the end of this
-section.
+Transcripts have their own subcommand, `search-transcripts`, which calls the
+same `search_transcripts()` function `GET /transcripts/search` serves - through
+one shared call in `tango_core`, so the CLI and the API cannot rank the same
+query differently. See [search-transcripts](#search-transcripts).
 
 ```powershell
 cargo run -- search "spider web"
@@ -597,12 +599,6 @@ the description or the tags.
 | `--channel` | — | Restrict to one channel, by `UC…` id |
 | `--lang` | `english` | PostgreSQL text search configuration |
 | `--no-fuzzy` | off | Full-text only; drops the trigram tier |
-| `--id <video_id>` | — | Repeatable. Only these videos |
-| `--tab <tab>` | — | Repeatable. `videos`, `shorts`, `live`, `playlists` |
-| `--include <phrase>` | — | Repeatable. Title contains this |
-| `--exclude <phrase>` | — | Repeatable. Title does not contain this |
-| `--min-duration <s>` | — | At least this many seconds long |
-| `--max-duration <s>` | — | At most this many seconds long |
 | `--json` | off | Machine-readable output |
 
 ### Which text a search reads
@@ -722,10 +718,11 @@ command in migration 0020, so `start_ms` and the `&t=` seek it fed are now
 reserved rather than used. Both stay in the output on purpose: a client reading
 `match_tier` or `start_ms` keeps working.
 
-What replaced them is `GET /transcripts/search`, backed by the
-`search_transcripts()` function. Every row there is a moment with a position, and
-the ranking is `matched_terms` first - how many of your terms the row contains -
-then cover density, then position. `tango-rs` has no subcommand that calls it yet.
+What replaced them is `tango-rs search-transcripts` and `GET /transcripts/search`,
+both backed by the `search_transcripts()` function and called through the same
+shared code. Every row there is a moment with a position, and the ranking is
+`matched_terms` first - how many of your terms the row contains - then how
+densely the passage is discussed, then cover density, then position.
 
 ### The fuzzy tier matches whole words
 
@@ -811,6 +808,54 @@ which filter wrote it, and the boundary arms only on a match:
 Any other combination re-walks, which is the only safe answer. A harvest stopped
 by `--limit` also leaves the boundary disarmed, for the same reason: its
 waterline sits above a gap.
+
+## search-transcripts
+
+Searches what was said, and where: one row per matching utterance, each with a
+position to seek to. Reads only. Backed by the same two database functions the
+API's `GET /transcripts/search` serves, through the same call in `tango_core`,
+so the CLI and the API cannot rank the same query differently.
+
+```powershell
+cargo run -- search-transcripts "hoverboard"
+cargo run -- search-transcripts "dark root basin" --exact --require-all
+cargo run -- search-transcripts basin --video gcDlvLe9j1g --sort-by start_ms --asc
+```
+
+```
+[ 1 terms    1 near]   0.100  auto    SGF 2025 Hands-On Previews - Day Two - Dying Light, Xbox Handheld, and More
+                                      »hoverboard«, but it's Sonic Riders. Yeah. Connect, baby. Sweet. I don't have
+                                      at 74:03  https://www.youtube.com/watch?v=umluggAhUTQ&t=4443s
+                                      2025-06-11  umluggAhUTQ
+
+showing 1 of 3 result(s) - page 1
+```
+
+The bracket is `matched_terms`, `near` (matching utterances within ±300 s, in
+the same video and track) and `rank`, in that order of usefulness. `rank` alone
+is the weakest of the three - a speaker repeating the word inflates it - so read
+the first two; `docs/rpc.md` has the details and the traps.
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `<query>` | — | Supports `"quoted phrases"`, `OR`, and `-negation`. 3-100 characters |
+| `--limit` | `24` | Results per page. The API's default too |
+| `--page` | `1` | One-based |
+| `--video <id>` | — | Restrict to one video |
+| `--lang` | — | Transcript language, e.g. `en`. Honoured here, unlike `search`: the transcript is the subject, not one of four fields |
+| `--source` | both | `manual` or `auto` |
+| `--require-all` | off | Every term in the video's **whole transcript**, not one utterance. See below |
+| `--exact` | off | Literal and adjacent: `racing` is not satisfied by `race` |
+| `--sort-by <key>` | `rank` | `rank`, `published_at`, `view_count`, `start_ms` |
+| `--asc` | off | Ascending. The default is best-first for `rank`, newest for `published_at` |
+| `--json` | off | Machine-readable output; the same fields the API returns, plus the total |
+
+`--require-all` is tested against the video's deduplicated transcript, not the
+utterance: no sixteen-word utterance holds `dark root basin` even when the video
+discusses it for ten minutes. There is deliberately no fallback - if no video's
+body holds every term, the answer is zero rather than "one of them", because a
+total that quietly changed meaning depending on whether the phrase exists would
+be worse than a zero.
 
 ## status
 
@@ -1116,13 +1161,18 @@ WHERE tsv @@ plainto_tsquery('english', 'air between balloons');
 ```
 
 `tango-rs search` no longer covers transcripts — that is deliberate, not missing.
-They are searched by `GET /transcripts/search`, backed by `search_transcripts()`,
-which ranks by `matched_terms` and carries a position on every row. What is
-genuinely missing is a `tango-rs` subcommand that calls it, so from a terminal
-the transcripts are reachable only with `psql` or through the API. Adding one is
-a small job now that the query is a function call rather than a string: it would
-be `db.rpc`-equivalent plumbing plus a `TranscriptSearchParams` and a
-`search-transcripts` subcommand mirroring `search`.
+They are searched by `tango-rs search-transcripts`, and by the API's
+`GET /transcripts/search`, both backed by `search_transcripts()` through one
+shared call, and both ranking by `matched_terms` with a position on every row:
+
+```sql
+SELECT video_title, start_ms, snippet
+FROM search_transcripts(p_query => 'balloon valve');
+```
+
+`docs/rpc.md` is the contract for the functions themselves - what each one
+takes, what a row looks like, and the traps - and the SQL above works unchanged
+from `psql`. That is the point of the functions being public.
 
 The `tsv` columns use a fixed `'english'` configuration, because a generated
 column cannot take a runtime parameter. `--match-mode` is unrelated to this; the
@@ -1139,6 +1189,7 @@ per-query `--lang` on `tango-rs search` cannot be honoured for transcripts.
 | `channel --collect-playlists` | stub | upsert | upsert | upsert |
 | `categorize` | — | marks `source_tab` | — | — |
 | `search` | — | — | — | — (read-only) |
+| `search-transcripts` | — | — | — | — (read-only) |
 | `doctor` | — | — | — | — (read-only) |
 | `transcript` | — | — | — | — (writes `video_transcript*`) |
 

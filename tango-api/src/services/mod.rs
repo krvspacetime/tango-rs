@@ -49,29 +49,36 @@ impl ServiceContext {
 /// The count is not derived from the page: a caller needs the true total to
 /// render a pager, and the page may be empty while the total is not.
 ///
-/// The closures speak `DbErr` rather than `ApiError` so a `row.try_get` in a
-/// service propagates without a conversion at every call site. The conversion
-/// happens once, here.
+/// The closures speak the error their calls produce rather than `ApiError`, so
+/// a `row.try_get` or a shared `tango-core` call propagates without a
+/// conversion at every call site: `DbErr` for a service reading rows directly,
+/// `anyhow::Error` for one going through the shared layer, which is why `E` is
+/// generic. The conversion happens once, here.
 ///
 /// The count comes back as `i64`, not `u64`, and that is not a style choice:
 /// `count(*)` returns `bigint`, and sqlx-postgres has no `u64` codec, so
 /// asking for one fails at runtime with "Type Error: u64 unsupported by
 /// sqlx-postgres" and every list endpoint returns 500.
-pub async fn paginated<T, F, G, Fut, GFut>(
+pub async fn paginated<T, F, G, Fut, GFut, E>(
     rows: F,
     count: G,
     pagination: &PaginationParams,
 ) -> Result<PaginatedResponse<T>, ApiError>
 where
+    E: Into<ApiError>,
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<Vec<T>, sea_orm::DbErr>>,
+    Fut: Future<Output = Result<Vec<T>, E>>,
     G: FnOnce() -> GFut,
-    GFut: Future<Output = Result<i64, sea_orm::DbErr>>,
+    GFut: Future<Output = Result<i64, E>>,
 {
     let (rows, count) = tokio::join!(rows(), count());
     // count(*) is a bigint, so it cannot be negative; the cast is total.
-    let total: u64 = count?.max(0) as u64;
-    Ok(PaginatedResponse::new(rows?, total, pagination))
+    let total: u64 = count.map_err(Into::into)?.max(0) as u64;
+    Ok(PaginatedResponse::new(
+        rows.map_err(Into::into)?,
+        total,
+        pagination,
+    ))
 }
 
 /// Builds an `ORDER BY` from a whitelisted column name.

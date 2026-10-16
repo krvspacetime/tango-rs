@@ -19,7 +19,7 @@
 //! - `services`      the backends that fetch, and the database adapter that
 //!                   stores
 //! - the rest        the pipelines that use both: `app`, `search`,
-//!                   `transcript`, `migration`
+//!                   `transcript`, `transcript_search`, `migration`
 //!
 //! A binary is responsible for parsing arguments and for printing. Nothing in
 //! here writes to a file, spawns a process, or decides what a flag is called.
@@ -41,3 +41,4 @@ pub mod services;
 pub mod status;
 pub mod transcript;
 pub mod transcript_filter;
+pub mod transcript_search;

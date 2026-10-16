@@ -235,6 +235,154 @@ async fn run_search(config: &AppConfig, cmd: cli::SearchCommand) -> anyhow::Resu
     Ok(())
 }
 
+/// A timestamped watch URL, the same `&t=` convention the API's models and the
+/// shared `SearchHit::reference` use, so a pasted link opens at the utterance.
+fn reference(video_id: &str, start_ms: i32) -> String {
+    format!(
+        "https://www.youtube.com/watch?v={video_id}&t={}s",
+        start_ms / 1000
+    )
+}
+
+/// Runs a search over what was said, and prints the results.
+///
+/// The same two functions the API serves `GET /transcripts/search` from, and,
+/// deliberately, through the same shared call in `tango_core`, so the two
+/// cannot rank the same query differently. Its own subcommand rather than a
+/// flag on `search`: the transcript `tsv` columns are generated with `english`
+/// and nothing else, so a search that read both would have a `--lang` it could
+/// not honour for half its rows.
+async fn run_search_transcripts(
+    config: &AppConfig,
+    cmd: cli::SearchTranscriptsCommand,
+) -> anyhow::Result<()> {
+    // The API refuses page 0 rather than reading it as page 1, and the CLI
+    // says the same in its own words: a scripted `--page 0` that quietly
+    // returned the first page would look like the pager worked.
+    if cmd.page == 0 {
+        anyhow::bail!("--page is one-based: 0 is not a page");
+    }
+
+    let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
+
+    let query = tango_core::transcript_search::TranscriptQuery {
+        // The same rule `search` applies. The function would not fail on a
+        // one-character query; it would return most of the corpus, ranked,
+        // which looks like an answer.
+        text: tango_core::search::validate_query(&cmd.query)?,
+        page: cmd.page,
+        page_size: cmd.limit,
+        require_all: cmd.require_all,
+        video_id: cmd.video.clone(),
+        lang: cmd.lang.clone(),
+        source: cmd.source.as_deref().map(str::parse).transpose()?,
+        sort_by: match cmd.sort_by.as_deref() {
+            Some(key) => key.parse()?,
+            None => tango_core::transcript_search::TranscriptSort::default(),
+        },
+        desc: !cmd.asc,
+        exact: cmd.exact,
+    };
+
+    // One query struct feeds both calls, so the total and the page cannot
+    // describe different searches - which is what a copied positional
+    // argument list produces, and why the two functions are bound by name.
+    let (cues, total) = tokio::try_join!(
+        tango_core::transcript_search::search(&db, &query),
+        tango_core::transcript_search::count(&db, &query),
+    )?;
+
+    if cues.is_empty() {
+        // A page past the end and a genuine miss are different answers, and
+        // the caller of a pager needs to be able to tell them apart.
+        if total == 0 {
+            eprintln!("no transcript matches for {:?}", cmd.query);
+        } else {
+            eprintln!(
+                "page {} is past the end: {} result(s), {} per page",
+                cmd.page, total, cmd.limit
+            );
+        }
+        return Ok(());
+    }
+
+    if cmd.json {
+        let payload: Vec<serde_json::Value> = cues
+            .iter()
+            .map(|cue| {
+                serde_json::json!({
+                    "video_id": cue.video_id,
+                    "video_title": cue.video_title,
+                    "lang": cue.lang,
+                    "source": cue.source,
+                    "cue_index": cue.cue_index,
+                    "start_ms": cue.start_ms,
+                    "end_ms": cue.end_ms,
+                    "content": cue.content,
+                    "snippet": cue.snippet,
+                    "rank": cue.rank,
+                    "matched_terms": cue.matched_terms,
+                    "context_matches": cue.context_matches,
+                    "published_at": cue.published_at,
+                    "view_count": cue.view_count,
+                    "url": reference(&cue.video_id, cue.start_ms),
+                })
+            })
+            .collect();
+        // The sort is echoed rather than left implicit, as `search` echoes
+        // its own: the rows do not say what they were ordered by, and for a
+        // transcript hit the ordering is most of the answer.
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "sort_by": query.sort_by.as_str(),
+                "desc": query.desc,
+                "total": total,
+                "page": cmd.page,
+                "results": payload,
+            }))?
+        );
+        return Ok(());
+    }
+
+    for cue in &cues {
+        // Terms and density lead, with rank beside them. On its own `rank` is
+        // the least meaningful of the three, and a row that showed it first
+        // would look arbitrary - see the traps section of docs/rpc.md.
+        println!(
+            "[{:>2} terms {:>4} near]  {:>6}  {:<6}  {}",
+            cue.matched_terms,
+            cue.context_matches,
+            format!("{:.3}", cue.rank),
+            cue.source,
+            cue.video_title
+        );
+        println!("                                      {}", cue.snippet);
+        // The moment, not just the video: the position is the reason a
+        // transcript hit is a row of its own.
+        println!(
+            "                                      at {:02}:{:02}  {}",
+            cue.start_ms / 60_000,
+            (cue.start_ms / 1_000) % 60,
+            reference(&cue.video_id, cue.start_ms)
+        );
+        if let Some(published) = cue.published_at {
+            println!(
+                "                                      {}  {}",
+                published.date_naive(),
+                cue.video_id
+            );
+        }
+    }
+    println!(
+        "\nshowing {} of {} result(s) - page {}",
+        cues.len(),
+        total,
+        cmd.page
+    );
+    Ok(())
+}
+
 /// Fetches and indexes transcripts for a channel's harvested videos.
 ///
 /// Its own command rather than part of a harvest: transcripts cost a yt-dlp
@@ -389,6 +537,9 @@ async fn main() -> anyhow::Result<()> {
         cli::Subcommand::Migrate(cmd) => return run_migrate(&config, cmd).await,
         cli::Subcommand::Categorize(cmd) => return run_categorize(&config, cmd, timeout).await,
         cli::Subcommand::Search(cmd) => return run_search(&config, cmd).await,
+        cli::Subcommand::SearchTranscripts(cmd) => {
+            return run_search_transcripts(&config, cmd).await;
+        }
         cli::Subcommand::Doctor(_) => return run_doctor(&config).await,
         cli::Subcommand::Transcript(cmd) => return run_transcript(&config, cmd, timeout).await,
         cli::Subcommand::Status(cmd) => return run_status(&config, cmd).await,

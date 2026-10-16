@@ -1,11 +1,16 @@
 use chrono::{DateTime, Utc};
-use sea_orm::QueryResult;
 use serde::{Deserialize, Serialize};
 
 use crate::models::pagination::PaginationParams;
 use crate::services::transcripts::{
     DEFAULT_TRANSCRIPTS_PAGE_SIZE, DEFAULT_TRANSCRIPTS_SORT_BY, DEFAULT_TRANSCRIPTS_SORT_DESC,
 };
+use tango_core::transcript_search::{TranscriptCueRow, TranscriptMomentRow};
+
+/// The sort keys `search_transcripts` takes, and the two caption pools, from
+/// the shared layer: one definition each, so the API, the CLI and the function
+/// cannot disagree about what `rank` spells.
+pub use tango_core::transcript_search::{TranscriptSort as TranscriptSortBy, TranscriptSource};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,12 +30,14 @@ pub struct TranscriptParams {
     pub source: Option<TranscriptSource>,
     pub sort_by: Option<TranscriptSortBy>,
     pub sort_desc: Option<bool>,
-    /// Require every term in the *same cue*.
+    /// Require every term to appear in the video's whole transcript, not in
+    /// the returned cue.
     ///
-    /// Off by default, and the default is the useful one. A cue is a sentence,
-    /// so asking it to contain three specific words finds almost nothing: a
-    /// two-word query over the dev corpus returned 0 of 74 single-word hits.
-    /// Off, a cue containing any term is a hit, ranked by how many it contains.
+    /// Off by default, and the default is the useful one: no sixteen-word cue
+    /// holds a phrase like `dark root basin` even when the video discusses it
+    /// for ten minutes. Off, a cue containing any term is a hit, ranked by how
+    /// many it contains. On, the any-term scan stays, but only utterances from
+    /// videos whose deduplicated transcript holds every term survive.
     pub require_all: Option<bool>,
     /// Require the query's words literally and adjacently.
     ///
@@ -117,43 +124,42 @@ pub struct TranscriptCue {
     /// same. Stopwords are not counted, so this is out of the terms the caller
     /// can expect to see matched.
     pub matched_terms: i64,
-    /// How many matching cues sit within +-30 s of this one, in the same
+    /// How many matching cues sit within +-300 s of this one, in the same
     /// video and track.
     ///
     /// The relevance tie-break under `matched_terms`: a term mentioned once
     /// inside a conversation about it outranks the same term dropped into an
     /// unrelated aside, and unlike `rank` a speaker repeating the word cannot
-    /// inflate it.
+    /// inflate it. The window is a discussion length, not a cue length, so it
+    /// measures whether the passage is about the query.
     pub context_matches: i64,
     pub published_at: Option<DateTime<Utc>>,
     /// A ready-to-open link that seeks to this cue.
     pub url: String,
 }
 
-impl TranscriptCue {
-    pub fn from_row(row: &QueryResult) -> Result<Self, sea_orm::DbErr> {
-        let video_id: String = row.try_get("", "video_id")?;
-        let start_ms: i32 = row.try_get("", "start_ms")?;
-
-        Ok(Self {
+impl From<TranscriptCueRow> for TranscriptCue {
+    fn from(row: TranscriptCueRow) -> Self {
+        Self {
             url: format!(
-                "https://www.youtube.com/watch?v={video_id}&t={}s",
-                start_ms / 1000
+                "https://www.youtube.com/watch?v={}&t={}s",
+                row.video_id,
+                row.start_ms / 1000
             ),
-            video_id,
-            video_title: row.try_get("", "video_title")?,
-            lang: row.try_get("", "lang")?,
-            source: row.try_get("", "source")?,
-            cue_index: row.try_get("", "cue_index")?,
-            start_ms,
-            end_ms: row.try_get("", "end_ms")?,
-            content: row.try_get("", "content")?,
-            snippet: row.try_get("", "snippet")?,
-            rank: row.try_get("", "rank")?,
-            matched_terms: row.try_get("", "matched_terms")?,
-            context_matches: row.try_get("", "context_matches")?,
-            published_at: row.try_get("", "published_at")?,
-        })
+            video_id: row.video_id,
+            video_title: row.video_title,
+            lang: row.lang,
+            source: row.source,
+            cue_index: row.cue_index,
+            start_ms: row.start_ms,
+            end_ms: row.end_ms,
+            content: row.content,
+            snippet: row.snippet,
+            rank: row.rank,
+            matched_terms: row.matched_terms,
+            context_matches: row.context_matches,
+            published_at: row.published_at,
+        }
     }
 }
 
@@ -171,53 +177,6 @@ pub struct TranscriptDocument {
     pub cue_count: i64,
     pub duration_ms: Option<i64>,
     pub updated_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TranscriptSource {
-    Manual,
-    Auto,
-}
-
-impl TranscriptSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::Auto => "auto",
-        }
-    }
-}
-
-#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TranscriptSortBy {
-    /// Full-text relevance. The only sort that means anything on its own.
-    #[default]
-    Rank,
-    PublishedAt,
-    ViewCount,
-    /// Earliest first: where a topic first comes up, rather than where it is
-    /// discussed most densely.
-    StartMs,
-}
-
-impl TranscriptSortBy {
-    /// The sort key as `search_transcripts` expects it.
-    ///
-    /// A value, never SQL: the function resolves the key through guarded CASE
-    /// arms and raises on anything it does not recognise, so this cannot become
-    /// part of a query even if it were attacker-controlled. It is a closed enum
-    /// here, which makes the raise unreachable - the same belt and braces the
-    /// other search endpoints use for the same reason.
-    pub fn as_column(&self) -> &'static str {
-        match self {
-            TranscriptSortBy::Rank => "rank",
-            TranscriptSortBy::PublishedAt => "published_at",
-            TranscriptSortBy::ViewCount => "view_count",
-            TranscriptSortBy::StartMs => "start_ms",
-        }
-    }
 }
 
 #[cfg(test)]
@@ -312,21 +271,20 @@ pub struct TranscriptMoment {
     pub url: String,
 }
 
-impl TranscriptMoment {
+impl From<TranscriptMomentRow> for TranscriptMoment {
     /// The URL comes back from the function already carrying `&t=`, so this
-    /// only fills the struct — it does not rebuild the link the way
+    /// only carries it through — it does not rebuild the link the way
     /// `TranscriptCue` does.
-    pub fn from_row(row: &QueryResult) -> Result<Self, sea_orm::DbErr> {
-        let start_ms: i32 = row.try_get("", "start_ms")?;
-        Ok(Self {
-            cue_index: row.try_get("", "cue_index")?,
-            start_ms,
-            end_ms: row.try_get("", "end_ms")?,
-            content: row.try_get("", "content")?,
-            snippet: row.try_get("", "snippet")?,
-            matched_terms: row.try_get("", "matched_terms")?,
-            moment: row.try_get("", "moment")?,
-            url: row.try_get("", "url")?,
-        })
+    fn from(row: TranscriptMomentRow) -> Self {
+        Self {
+            cue_index: row.cue_index,
+            start_ms: row.start_ms,
+            end_ms: row.end_ms,
+            content: row.content,
+            snippet: row.snippet,
+            matched_terms: row.matched_terms,
+            moment: row.moment,
+            url: row.url,
+        }
     }
 }

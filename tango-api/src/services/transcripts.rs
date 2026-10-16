@@ -1,23 +1,16 @@
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use tango_core::transcript_search::{self, TranscriptQuery, TranscriptSort};
 
 use crate::errors::ApiError;
 use crate::models::pagination::PaginatedResponse;
 use crate::models::transcripts::{
-    ListTranscriptParams, TranscriptCue, TranscriptDocument, TranscriptMoment, TranscriptSortBy,
+    ListTranscriptParams, TranscriptCue, TranscriptDocument, TranscriptMoment,
 };
 use crate::services::{ServiceContext, paginated};
 
-pub const DEFAULT_TRANSCRIPTS_PAGE_SIZE: u32 = 24;
-pub const DEFAULT_TRANSCRIPTS_SORT_BY: TranscriptSortBy = TranscriptSortBy::Rank;
+pub const DEFAULT_TRANSCRIPTS_PAGE_SIZE: u32 = transcript_search::DEFAULT_PAGE_SIZE;
+pub const DEFAULT_TRANSCRIPTS_SORT_BY: TranscriptSort = TranscriptSort::Rank;
 pub const DEFAULT_TRANSCRIPTS_SORT_DESC: bool = true;
-
-/// The text search configuration the `tsv` columns were generated with.
-///
-/// Hardcoded rather than a parameter, and cannot be anything else: the columns
-/// are `GENERATED ALWAYS AS to_tsvector('english', ...) STORED`, so a query
-/// built with a different configuration would simply never match. Offering the
-/// choice anyway would be a flag that appears to work and does nothing.
-const TS_CONFIG: &str = "english";
 
 pub struct TranscriptsService<'a> {
     ctx: &'a ServiceContext,
@@ -30,12 +23,13 @@ impl<'a> TranscriptsService<'a> {
 
     /// Utterance-level search: every matching row, with the position to seek to.
     ///
-    /// Two functions, `search_transcripts` and `count_transcripts`, and no SQL
-    /// here. The query used to be assembled as a string per request - the match
-    /// expression, the term count, the snippet options, the sort and the page -
-    /// which put the whole of transcript search in one long `format!` away from
-    /// anything that could test it. It is now a migration, beside the rest of
-    /// the search, where it can be exercised against a database directly.
+    /// Two functions, `search_transcripts` and `count_transcripts`, called
+    /// through `tango-core` because the CLI calls them too. The query used to be
+    /// assembled as a string per request - the match expression, the term count,
+    /// the snippet options, the sort and the page - which put the whole of
+    /// transcript search in one long `format!` away from anything that could
+    /// test it. It is now a migration, beside the rest of the search, where it
+    /// can be exercised against a database directly.
     ///
     /// Every value is bound. The one thing that crosses as text is the sort key,
     /// and the function resolves it through guarded CASE arms rather than
@@ -57,87 +51,21 @@ impl<'a> TranscriptsService<'a> {
             ));
         }
 
-        // `int`, not `bigint`, because that is what the function declares and Postgres
-        // will not resolve a function across an implicit widening cast. The
-        // offset saturates rather than wrapping: `page` is a u32 and a large
-        // enough one would otherwise become a negative offset and read as the
-        // end of the result set instead of the beginning.
-        let limit = i32::try_from(params.pagination.page_size()).unwrap_or(i32::MAX);
-        let offset = i32::try_from(params.pagination.offset()).unwrap_or(i32::MAX);
-
-        let mut values: Vec<sea_orm::Value> = vec![
-            params.query.clone().into(),
-            limit.into(),
-            offset.into(),
-            params.require_all.into(),
-        ];
-        values.push(match &params.video_id {
-            Some(video_id) => video_id.clone().into(),
-            None => sea_orm::Value::String(None),
-        });
-        values.push(match &params.lang {
-            Some(lang) => lang.clone().into(),
-            None => sea_orm::Value::String(None),
-        });
-        values.push(match params.source {
-            Some(source) => source.as_str().to_string().into(),
-            None => sea_orm::Value::String(None),
-        });
-        values.push(params.sort_by.as_column().into());
-        values.push(params.sort_desc.into());
-        values.push(params.exact.into());
-
-        // Built by name rather than sliced. The two functions take the same
-        // filters in a different order and a different number of them - the
-        // count has no page and no sort - so `values[..n]` would have bound the
-        // page size to `require_all` and handed five placeholders four values.
-        let count_values: Vec<sea_orm::Value> = vec![
-            params.query.clone().into(),
-            params.require_all.into(),
-            match &params.video_id {
-                Some(video_id) => video_id.clone().into(),
-                None => sea_orm::Value::String(None),
-            },
-            match &params.lang {
-                Some(lang) => lang.clone().into(),
-                None => sea_orm::Value::String(None),
-            },
-            match params.source {
-                Some(source) => source.as_str().to_string().into(),
-                None => sea_orm::Value::String(None),
-            },
-            params.exact.into(),
-        ];
+        let query = core_query(&params);
 
         paginated(
             || async {
-                let rows = self
-                    .ctx
-                    .db
-                    .query_all_raw(Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "SELECT * FROM public.search_transcripts($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                        values.clone(),
-                    ))
-                    .await?;
-                rows.iter()
-                    .map(TranscriptCue::from_row)
-                    .collect::<Result<Vec<_>, sea_orm::DbErr>>()
+                transcript_search::search(&self.ctx.db, &query)
+                    .await
+                    .map(|rows| rows.into_iter().map(TranscriptCue::from).collect())
             },
             || async {
-                let row = self
-                    .ctx
-                    .db
-                    .query_one_raw(Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "SELECT public.count_transcripts($1, $2, $3, $4, $5, $6) AS count",
-                        count_values.clone(),
-                    ))
-                    .await?;
-                match row {
-                    Some(row) => Ok(row.try_get("", "count")?),
-                    None => Ok(0),
-                }
+                // The total crosses as `i64` for the shared helper: the count
+                // returns bigint, sqlx-postgres has no u64 codec, and the helper
+                // clamps to non-negative - so this widening back is total.
+                transcript_search::count(&self.ctx.db, &query)
+                    .await
+                    .map(|total| total as i64)
             },
             &params.pagination,
         )
@@ -219,32 +147,35 @@ impl<'a> TranscriptsService<'a> {
             ));
         }
 
-        let values = vec![
-            video_id.to_string().into(),
-            params.query.clone().into(),
-            match &params.lang {
-                Some(lang) => lang.clone().into(),
-                None => sea_orm::Value::String(None),
-            },
-            match params.source {
-                Some(source) => source.as_str().to_string().into(),
-                None => sea_orm::Value::String(None),
-            },
-        ];
+        let rows = transcript_search::moments(
+            &self.ctx.db,
+            video_id,
+            &params.query,
+            params.lang.as_deref(),
+            params.source,
+        )
+        .await?;
 
-        let rows = self
-            .ctx
-            .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT * FROM public.search_video_transcript($1, $2, $3, $4)",
-                values,
-            ))
-            .await?;
+        Ok(rows.into_iter().map(TranscriptMoment::from).collect())
+    }
+}
 
-        rows.iter()
-            .map(TranscriptMoment::from_row)
-            .collect::<Result<Vec<_>, sea_orm::DbErr>>()
-            .map_err(ApiError::from)
+/// The one mapping from what the HTTP layer parsed to what the RPC takes.
+///
+/// `page` and `page_size` cross as a page rather than as a limit and an
+/// offset: the conversion belongs beside the saturation rule in the shared
+/// layer, so this service and the CLI cannot round a large page differently.
+fn core_query(params: &ListTranscriptParams) -> TranscriptQuery {
+    TranscriptQuery {
+        text: params.query.clone(),
+        page: params.pagination.page,
+        page_size: params.pagination.page_size,
+        require_all: params.require_all,
+        video_id: params.video_id.clone(),
+        lang: params.lang.clone(),
+        source: params.source,
+        sort_by: params.sort_by,
+        desc: params.sort_desc,
+        exact: params.exact,
     }
 }

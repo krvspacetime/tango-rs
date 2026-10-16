@@ -54,6 +54,7 @@ pub enum Subcommand {
     Migrate(MigrateCommand),
     Categorize(CategorizeCommand),
     Search(SearchCommand),
+    SearchTranscripts(SearchTranscriptsCommand),
     Doctor(DoctorCommand),
     Transcript(TranscriptCommand),
     Status(StatusCommand),
@@ -203,6 +204,64 @@ pub struct SearchCommand {
     #[argh(option)]
     /// postgres text search configuration (default: english).
     pub lang: Option<String>,
+
+    #[argh(switch)]
+    /// print raw json instead of a readable summary.
+    pub json: bool,
+}
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "search-transcripts")]
+/// Search what was said, and where: one hit per utterance, with a position.
+pub struct SearchTranscriptsCommand {
+    #[argh(positional)]
+    /// words to search for. supports "quoted phrases", OR, and -negation.
+    pub query: String,
+
+    #[argh(option, default = "24")]
+    /// how many results to return (default: 24).
+    pub limit: u32,
+
+    #[argh(option, default = "1")]
+    /// one-based result page (default: 1).
+    pub page: u32,
+
+    #[argh(option)]
+    /// restrict to one video, by id.
+    pub video: Option<String>,
+
+    #[argh(option)]
+    /// only transcripts in this language, e.g. en. omitted, every language is
+    /// searched. unlike `search`, honouring it is possible here: the
+    /// transcript is the subject rather than one of several fields.
+    pub lang: Option<String>,
+
+    #[argh(option)]
+    /// which caption pool: manual or auto. omitted, both.
+    pub source: Option<String>,
+
+    #[argh(option)]
+    /// what to order by: rank, published_at, view_count, start_ms. default
+    /// rank, the relevance order - matched terms first, then how densely the
+    /// passage is discussed, then full-text rank, then playback order.
+    pub sort_by: Option<String>,
+
+    #[argh(switch)]
+    /// ascending, rather than the default descending: oldest rather than
+    /// newest with published_at, first mention rather than densest with
+    /// start_ms.
+    pub asc: bool,
+
+    #[argh(switch)]
+    /// require every term to appear in the video's transcript - the whole
+    /// body, not the one utterance. off by default: a cue containing any term
+    /// is a hit, ranked by how many it carries.
+    pub require_all: bool,
+
+    #[argh(switch)]
+    /// match literally and adjacently: "dark root basin" as that phrase, not
+    /// as any of its words.
+    pub exact: bool,
 
     #[argh(switch)]
     /// print raw json instead of a readable summary.
@@ -365,6 +424,7 @@ impl From<Subcommand> for Event {
             | Subcommand::Migrate(_)
             | Subcommand::Categorize(_)
             | Subcommand::Search(_)
+            | Subcommand::SearchTranscripts(_)
             | Subcommand::Doctor(_)
             | Subcommand::Transcript(_)
             | Subcommand::Status(_) => unreachable!("handled before dispatch"),
