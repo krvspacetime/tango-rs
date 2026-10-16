@@ -329,3 +329,13 @@ can still open on the tail of the sentence before it.
 No `.env` of its own is needed: both tools walk up from the working directory
 for the project's, so one file configures both. Every setting can equally come
 from the real environment.
+
+## Your own endpoints
+
+`tango-api` is also a library. A project with its own endpoints depends on the
+crate, merges its routes into `tango_api::router()`, and shares the
+configuration walk, the pool, the `{"error": "..."}` envelope, and the
+query-string extractor with the stock handlers - no handler gets copied, so
+none of them drift. The compiled example is
+[`tango-api/examples/custom_api.rs`](../tango-api/examples/custom_api.rs) and
+the workflow around it is in [projects.md](projects.md).

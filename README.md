@@ -36,9 +36,10 @@ does not download media or caption files.
 | **[docs/setup.md](docs/setup.md)** | Full setup: Rust, PostgreSQL, schema, yt-dlp, `.env`, verification, troubleshooting |
 | **[docs/commands.md](docs/commands.md)** | Every command and flag, what it persists, FTS queries, recipes |
 | **[docs/api.md](docs/api.md)** | The HTTP API: every endpoint, its parameters, and the semantics that are easy to get wrong |
+| **[docs/projects.md](docs/projects.md)** | Using tango-rs as a dependency in another project: own tables, own endpoints, updating |
 | **[docs/architecture.md](docs/architecture.md)** | Design, layer boundaries, and the Data API v3 discussion |
 | **[docs/todo.md](docs/todo.md)** | Gap analysis, known bugs, roadmap |
-| **[tango-core/src/migration/](tango-core/src/migration/)** | Versioned schema migrations, applied by `tango-rs migrate` or `tango-api migrate` |
+| **[tango-core/src/migration/](tango-core/src/migration/)** | Versioned schema migrations, applied by `tango-rs migrate` or `tango-api migrate`, frozen at release by `migrations.lock` |
 
 ## Requirements
 
@@ -475,7 +476,7 @@ snapshot.
 ```text
 tango-core/   the library: schema, backends, harvest and search pipelines
 src/          the tango-rs binary: argument parsing and output
-tango-api/    the tango-api binary: HTTP surface
+tango-api/    the tango-api library and binary: HTTP surface
 ```
 
 One repository, three crates, one lockfile. The API and the harvester have to
@@ -485,6 +486,10 @@ plausible results. The code they share lives in `tango-core` rather than being
 written twice: the `search_content` call, the field-list parsing and the query
 validation were all duplicated in the API, and each was a place for the two to
 drift. `cargo build --workspace` and `cargo test --workspace` cover all three.
+
+`tango-api` is a library with a thin binary on top, so a *different* project
+merges its own endpoints into `tango_api::router()` instead of forking this
+one - see [docs/projects.md](docs/projects.md).
 
 ### Data model
 
@@ -518,14 +523,16 @@ Two caveats on data fidelity, both current behaviour rather than misconfiguratio
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # 181 tests, all offline
+cargo test       # 242 tests, all offline
 ```
 
 The tests are all offline and need neither a database nor a network: they cover
 yt-dlp argument construction, URL and tab normalization, retry classification,
-JSON parsing against recorded payloads, the v3 parsing layer, and config URL
-building. The yt-dlp argument tests exist because a single wrong `--ies` value
-once broke every playlist fetch in the project without any test noticing.
+JSON parsing against recorded payloads, the v3 parsing layer, config URL
+building, and that a released migration has not changed
+(`tests/migration_lock.rs`, checked against `migrations.lock`). The yt-dlp
+argument tests exist because a single wrong `--ies` value once broke every
+playlist fetch in the project without any test noticing.
 
 Not yet covered: anything touching PostgreSQL. Upsert behaviour, the search
 function, and the migrations would need a disposable instance in CI.
