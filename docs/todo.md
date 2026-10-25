@@ -47,7 +47,7 @@ An `iso_duration` column was considered and rejected as redundant. The only
 ISO components that would not fit in a second count are calendar ones
 (`P1Y`, `P1D`), and video durations never use them, so nothing is lost.
 
-`src/duration.rs` owns the parsing and rejects anything unrepresentable rather
+`tango-harvest/src/duration.rs` owns the parsing and rejects anything unrepresentable rather
 than guessing. Fractions are truncated, not rounded.
 
 - `docs/initial_schema.sql` and the hand-applied scripts in `docs/migrations/`
@@ -76,7 +76,7 @@ Recorded so this is not re-litigated, and so regressions are noticed.
 
 ### 1. `--ies` is `--use-extractors`, not `--ignore-errors` — P0
 
-`src/services/youtube/ytdlp.rs`, `extract_playlist_metadata`, passes
+`tango-harvest/src/services/youtube/ytdlp.rs`, `extract_playlist_metadata`, passes
 `--ies youtube`. In yt-dlp, `--ies` is the documented alias for
 `--use-extractors`, so this restricts extraction to the `youtube` extractor.
 Playlist URLs are served by `youtube:tab`, which is excluded, so **every**
@@ -149,7 +149,7 @@ A channel-tab run upserts videos and sets `videos.channel_id`, but it never:
 `SELECT count(*) FROM playlist_videos;` returns `0` after a channel-only run.
 The per-video `playlist_id` **is** captured in the in-memory `VideoRecord` and
 lands in the JSON snapshot, but the `From<VideoRecord> for ActiveModel`
-conversion in `src/entities/video.rs` discards it — so the information is
+conversion in `tango-harvest/src/conversions.rs` discards it — so the information is
 available and thrown away.
 
 Consequence: "which playlists does this video belong to" is unanswerable for
@@ -159,7 +159,7 @@ uploads, which is the most common question a channel harvest should support.
 
 ### 6. `unknown_channel` violates the foreign key
 
-`src/entities/video.rs` and `src/services/db.rs` fall back to the literal
+`tango-harvest/src/conversions.rs` and `tango-harvest/src/services/db.rs` fall back to the literal
 `"unknown_channel"` when a record has no channel id, but
 `ensure_channel_stub` is a no-op when `channel_id` is `None` — so no parent row
 is created and the insert fails on `videos_channel_id_fkey`.
@@ -296,7 +296,7 @@ than four.
   cargo. Remove it.
 - `src/models/cli.rs` defines a `Mode` enum that is never used — it predates the
   `argh`-based `src/cli.rs`.
-- `Event::SaveToDatabase` in `src/models/events.rs` is never constructed.
+- `Event::SaveToDatabase` in `tango-harvest/src/models/events.rs` is never constructed.
 - Unused `PlaylistDetail` import, unused loop index, unused `video_start`
   timer, unused `AppConfig` accessors.
 

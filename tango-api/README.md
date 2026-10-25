@@ -22,8 +22,8 @@ parameters, response shapes and the semantics that are easy to get wrong.
 
 ## What is shared with the harvester, and what is not
 
-`tango-api` depends on `tango-core`, the harvester's library, for the three
-things the two must agree about:
+`tango-api` depends on `tango-core`, the stable schema/search crate, for the
+three things every consumer must agree about:
 
 - the **schema** — the migrations, and the `search_content` signature they
   define;
@@ -42,7 +42,7 @@ between them would have been silent — both answers look like plausible results
 ```
 src/
   main.rs         routing, timeouts, graceful shutdown, `migrate`
-  config.rs       DB_URL or the DB_* settings, same as the CLI
+  config.rs       the shared `.env`/profile walk, plus HOST and PORT
   db.rs           one shared pool, bounded connect timeouts
   errors.rs       400 / 404 / 500, with database detail logged not returned
   models/         response shapes and the columns behind them

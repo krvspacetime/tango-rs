@@ -332,7 +332,7 @@ never read. Consequences:
 - Options you would normally set in `yt-dlp.conf` (proxy, rate limit, output
   template, cookies file) have no effect.
 - To authenticate, the cookie arguments would have to be added to the argument
-  lists in `src/services/youtube/ytdlp.rs`. There is no config surface for it
+  lists in `tango-harvest/src/services/youtube/ytdlp.rs`. There is no config surface for it
   today.
 
 This keeps normal public runs reproducible, at the cost of making private or
@@ -481,7 +481,7 @@ are not mistaken for a misconfiguration.
 
 ### `--ies` means `--use-extractors`, not `--ignore-errors`
 
-`src/services/youtube/ytdlp.rs` passes `--ies youtube` in
+`tango-harvest/src/services/youtube/ytdlp.rs` passes `--ies youtube` in
 `extract_playlist_metadata`. `--ies` is yt-dlp's alias for
 `--use-extractors`, so this **restricts extraction to the `youtube` extractor
 only** — it is not a synonym for `--ignore-errors` as the code appears to assume.

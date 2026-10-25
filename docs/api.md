@@ -336,6 +336,11 @@ from the real environment.
 crate, merges its routes into `tango_api::router()`, and shares the
 configuration walk, the pool, the `{"error": "..."}` envelope, and the
 query-string extractor with the stock handlers - no handler gets copied, so
-none of them drift. The compiled example is
+none of them drift.
+
+The router is generic over the project's state: the project wraps
+`tango_api::AppState` in its own state type and implements one `FromRef`, which
+lets the stock handlers keep extracting `State<Arc<AppState>>` while project
+handlers extract their own fields. The compiled example is
 [`tango-api/examples/custom_api.rs`](../tango-api/examples/custom_api.rs) and
 the workflow around it is in [projects.md](projects.md).

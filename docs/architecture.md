@@ -1,5 +1,28 @@
 # Architecture and roadmap
 
+## Crate boundaries
+
+The workspace has one dependency direction, and it is the design:
+
+```text
+tango-rs  ──> tango-harvest ──> tango-core
+    │                              ^
+    └──────────────────────────────┘
+tango-api ─────────────────────────┘
+```
+
+| Crate | Owns | Does not own |
+| --- | --- | --- |
+| `tango-core` | entities, migrations, search and transcript-search contract, shared `.env`/profile resolution | anything that contacts YouTube |
+| `tango-harvest` | yt-dlp and Data API backends, harvest pipelines, transcript ingestion, `doctor`, `categorize` | the schema definition, the SQL contract |
+| `tango-api` | the read-only HTTP surface, as a library and a stock binary | harvesting, writes, project-specific endpoints |
+| `tango-rs` | argument parsing, output, the binary | domain logic |
+
+`tango-api` depends on `tango-core` only. A project that serves or queries the
+corpus therefore never compiles a harvester it does not run. `tango-harvest`
+depends on `tango-core` for the entities it writes and the migrations it checks;
+the arrow never points the other way.
+
 ## Current design
 
 Tango is organized as a small ingestion pipeline with an explicit boundary around the YouTube metadata source:
@@ -16,13 +39,13 @@ CLI (argh)
 
 `src/cli.rs` owns the command-line shape. It maps `video`, `playlist`, and `channel` subcommands into `Event` values, keeping argument parsing away from the application workflow.
 
-`src/app.rs` coordinates harvesting. It calls the selected backend, derives subtitle availability, serializes harvested video records, and queues persistence work. The queue has capacity 200 and is consumed by one Tokio task. On shutdown, the sender is dropped and the task is awaited, so queued writes are drained before the process exits.
+`tango-harvest/src/app.rs` coordinates harvesting. It calls the selected backend, derives subtitle availability, serializes harvested video records, and queues persistence work. The queue has capacity 200 and is consumed by one Tokio task. On shutdown, the sender is dropped and the task is awaited, so queued writes are drained before the process exits.
 
-`src/services/youtube/backend.rs` defines the source boundary. The `YoutubeBackend` trait currently offers operations for detailed video extraction, channel-entry listing, playlist metadata extraction, and channel-playlist discovery. `YtdlpBackend` implements it by starting `yt-dlp`, consuming stdout as JSON lines (or one JSON document for a playlist), and deserializing the result into models in `src/models/youtube.rs`.
+`tango-harvest/src/services/youtube/backend.rs` defines the source boundary. The `YoutubeBackend` trait currently offers operations for detailed video extraction, channel-entry listing, playlist metadata extraction, and channel-playlist discovery. `YtdlpBackend` implements it by starting `yt-dlp`, consuming stdout as JSON lines (or one JSON document for a playlist), and deserializing the result into models in `tango-harvest/src/models/youtube.rs`.
 
 Every yt-dlp invocation also passes `--ies`, which is yt-dlp's alias for `--use-extractors` — an extractor allowlist, **not** a synonym for `--ignore-errors`. Three call sites pass `--ies "youtube:tab,youtube"`; `extract_playlist_metadata` passes only `--ies youtube`, which excludes the `youtube:tab` extractor that serves playlist URLs and therefore fails for every playlist. See [todo.md](todo.md#1---ies-is---use-extractors-not---ignore-errors--p0).
 
-`src/services/db.rs` is the persistence adapter. SeaORM entities in `src/entities/` map to `channels`, `videos`, `playlists`, and `playlist_videos`. The service creates channel stubs to satisfy foreign keys and uses PostgreSQL conflict clauses to upsert videos and playlists; playlist membership is keyed by `(playlist_id, video_id)`.
+`tango-harvest/src/services/db.rs` is the persistence adapter. SeaORM entities in `tango-core/src/entities/` map to `channels`, `videos`, `playlists`, and `playlist_videos`. The service creates channel stubs to satisfy foreign keys and uses PostgreSQL conflict clauses to upsert videos and playlists; playlist membership is keyed by `(playlist_id, video_id)`.
 
 The schema models a channel owning videos and playlists, with a join table for ordered playlist membership. It also reserves transcript tables and generated full-text-search vectors. The search columns on `videos` and `playlists` are `GENERATED ALWAYS AS ... STORED` tsvectors, so PostgreSQL maintains them on every write and the application never updates them. There is **one vector per searchable field** — `title_fts`, `description_fts`, and `tags_fts` on `videos`, the first two on `playlists` — rather than a single weighted one, because a search has to be able to say which fields it reads and which one matched. The matching rules live in one SQL function, `search_all_hits`, which `search_content` pages and `search_content_count` counts, so a total and a page cannot disagree. The schema itself lives in `tango-core/src/migration/` and is applied by `tango-rs migrate`, which also creates the GIN indexes the search columns need to be usable at scale.
 

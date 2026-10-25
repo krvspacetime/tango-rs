@@ -15,16 +15,16 @@ SELECT video_title, start_ms, snippet
 FROM search_transcripts(p_query => 'dark root basin', p_exact => true);
 ```
 
-There are two supported installs, and both include the harvester:
+There are two supported installs, and the API one no longer needs the harvester:
 
 | Install | What it is |
 | --- | --- |
-| `tango-rs` + `tango-core` | the CLI, the migrations, and the functions. No HTTP. |
-| `tango-rs` + `tango-api` + `tango-core` | the same, plus the read-only HTTP view |
+| `tango-rs` | the CLI, the harvester, the migrations, and the functions. No HTTP. |
+| `tango-api` | the read-only HTTP view, the migrations, and the functions. No harvester. |
 
-There is no API-only install. `tango-api migrate` exists so a serving process can
-bring its own database up to date, not because a database without the harvester
-is a supported deployment.
+`tango-api` depends on `tango-core` only, so it can serve and migrate a corpus
+harvested elsewhere without installing the harvester. `tango-api migrate` exists
+so a serving process can bring its own database up to date.
 
 ## Contents
 

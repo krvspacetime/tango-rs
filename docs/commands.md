@@ -215,7 +215,7 @@ cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID" `
 
 ### Data that is fabricated
 
-`save_playlist` in `src/services/db.rs` synthesizes several fields:
+`save_playlist` in `tango-harvest/src/services/db.rs` synthesizes several fields:
 
 - `published_at` is set to the current time. The real publish date is not stored.
 - `privacy_status` is always the literal `"public"`.

@@ -474,22 +474,31 @@ snapshot.
 ### Layout
 
 ```text
-tango-core/   the library: schema, backends, harvest and search pipelines
-src/          the tango-rs binary: argument parsing and output
-tango-api/    the tango-api library and binary: HTTP surface
+tango-core/     the stable platform: schema, entities, migrations, search contract
+tango-harvest/  the harvester: backends, harvest pipelines, transcripts, doctor
+tango-api/      the read-only HTTP view: library and stock binary
+src/            the tango-rs binary: argument parsing and output
 ```
 
-One repository, three crates, one lockfile. The API and the harvester have to
+One repository, four crates, one lockfile. The API and the harvester have to
 agree about the schema, about what a search field means, and about what a valid
 query is — and a disagreement there is silent, because both answers look like
 plausible results. The code they share lives in `tango-core` rather than being
 written twice: the `search_content` call, the field-list parsing and the query
 validation were all duplicated in the API, and each was a place for the two to
-drift. `cargo build --workspace` and `cargo test --workspace` cover all three.
+drift.
+
+The dependency direction is one-way: `tango-harvest` depends on `tango-core`,
+and `tango-api` depends on `tango-core` only. Serving the corpus therefore never
+compiles a harvester, and a downstream project that only reads the database does
+not either. `cargo build --workspace` and `cargo test --workspace` cover all
+four.
 
 `tango-api` is a library with a thin binary on top, so a *different* project
 merges its own endpoints into `tango_api::router()` instead of forking this
-one - see [docs/projects.md](docs/projects.md).
+one - see [docs/projects.md](docs/projects.md). The router is generic over the
+project's state, so the project can carry its own clients and configuration
+alongside the shared pool.
 
 ### Data model
 

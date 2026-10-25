@@ -1,14 +1,14 @@
 # Using tango-rs in another project
 
 This is the workflow for a project that is *not* this repository: a small repo
-of its own that depends on tango-rs, adds its own tables and possibly its own
-endpoints, and updates by moving a version tag. Nothing gets cloned and nothing
-gets deleted, which is the whole point - the copy-paste-and-prune workflow it
-replaces is a fork on day one and stops receiving fixes on day two.
+of its own that depends on the tango crates, adds its own tables and possibly its
+own endpoints, and updates by moving a version tag. Nothing gets cloned and
+nothing gets deleted, which is the whole point - the copy-paste-and-prune
+workflow it replaces is a fork on day one and stops receiving fixes on day two.
 
 The tool itself does not change: the harvester binary comes from this
-repository, and configuration stays the `.env` the project owns. What changes
-is how the code is reached.
+repository, and configuration stays the `.env` the project owns. What changes is
+how the code is reached.
 
 ## The shape
 
@@ -20,7 +20,7 @@ project-3/
   migrations/        optionally: the project's own tables
 ```
 
-The binaries are installed once, from this repository:
+The binaries are installed once, from this repository or a release:
 
 ```powershell
 cargo install --path .           # the harvester: tango-rs
@@ -56,12 +56,15 @@ Which crates a project needs:
 
 | Crate | Needed for |
 | --- | --- |
-| `tango-core` | Reading the entities, calling search, running migrations yourself. A project with its own server gets it through `tango-api` and can list it directly for the parts it calls |
-| `tango-api` | Serving HTTP. Either the stock routes, or the stock routes plus the project's own |
+| `tango-core` | Reading the entities, calling search, running migrations yourself, resolving the shared `.env`/profile. A project with its own server gets it through `tango-api` and can list it directly for the parts it calls |
+| `tango-api` | Serving HTTP. Either the stock routes, or the stock routes plus the project's own. Depends on `tango-core` only |
+| `tango-harvest` | Optional. Only if the project wants to call harvest pipelines in-process instead of running the `tango-rs` binary. The API never needs it |
 
-There is no `tango-rs` library: the binary is argument parsing and printing,
-and a project that needs to harvest does that by running the installed binary
-rather than linking it.
+The supported way to harvest is still the installed binary. It keeps the heavy
+backends and the process/HTTP clients out of a project that only wants to read
+the corpus, and it keeps the CLI's resumable, idempotent behaviour as the one
+implementation. `tango-harvest` exists as a library because the CLI is a thin
+shell over it; linking it is allowed, not required.
 
 ## The project's own tables
 
@@ -76,52 +79,63 @@ plus `seaql_migrations`, the ledger of applied migrations. Anything else in the
 database is the project's, and tango-rs never reads or writes it. The rules
 that make that a promise rather than a habit:
 
-- **You may reference the tango tables** - a foreign key from `users` to
+- **You may reference the tango tables** - a foreign key from `notes` to
   `videos` is fine.
 - **tango-rs never renames or drops them.** It does add columns and indexes in
   release versions, which is why a downstream migration must not assume the
   column list of a tango table is the one it was written against.
+- **Do not `ALTER` a tango table.** Add a side table instead. A nullable column
+  will not break tango's reads, but it is invisible to tango's entities and can
+  collide with a column a later release adds. The side table is the stable
+  version of the same idea.
 - **Your migrations run after `tango-rs migrate`.** The order is the command
   line, not a mechanism: the tool does not know your migrations exist.
 
-Any migrator works, including a plain `.sql` file applied with `psql`, because
-the ledger is shared but entries are keyed by name: each migrator applies its
-own pending names and ignores everyone else's. Two consequences worth knowing:
+### Side tables, not new columns
 
-- **Name your migrations so they cannot collide**, e.g. `users_0001_...`.
-  A collision would silently skip one of the two.
-- **Plan forward-only.** `sea-orm`'s `down` reverts "the most recently applied
-  migrations" over the whole shared ledger, and a migrator cannot revert a name
-  it does not know - so reverts stop working the moment two migrators share a
-  database. This repository treats `down` as a testing tool, not an operation,
-  for the same reason.
+If a project needs per-video data tango does not model:
 
-A small `sea-orm` migrator binary in the project is enough:
+```sql
+CREATE TABLE project_notes (
+  video_id text PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  note     text NOT NULL
+);
+```
+
+Tango never reads it and never writes it. It survives every tango upgrade, and
+tango can add columns to `videos` forever without a migration collision. A
+project that wants a new YouTube field that tango *should* populate is asking
+for an upstream change, not a downstream column: add it to the entity, the
+backend mapping, the migration, and the API model in this repository.
+
+### Migrations: keep the ledgers separate
+
+The clean arrangement is two ledgers in one database:
+
+- `seaql_migrations` belongs to tango and is written by `tango-rs migrate`.
+- The project's migrations use their own ledger (`_sqlx_migrations`,
+  `project_migrations`, whatever the project's migrator uses) and touch only
+  project-owned tables.
+
+That removes the two failure modes of a shared ledger: a name collision silently
+skipping one migration, and `down` reverting "the most recently applied
+migrations" over a ledger that contains names the migrator does not know.
+
+If the project uses `sea-orm-migration` anyway, it will share `seaql_migrations`.
+That still applies correctly - each migrator only looks at its own names - but
+prefix names (`project_0001_...`) and treat `down` as a testing tool, not an
+operation.
+
+A plain `.sql` file applied with `psql` is enough for a small project; a
+`sqlx::migrate!` runner is the next step up:
 
 ```rust
 // src/bin/migrate.rs - the project's own tables, run after `tango-rs migrate`
-use sea_orm_migration::prelude::*;
-
-#[derive(DeriveMigrationName)]
-pub struct Migration;
-
-#[async_trait::async_trait]
-impl MigrationTrait for Migration {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .create_table(
-                Table::create()
-                    .table(Alias::new("users"))
-                    .col(ColumnDef::new(Alias::new("id")).integer().primary_key().auto_increment())
-                    .col(ColumnDef::new(Alias::new("name")).text().not_null())
-                    .to_owned(),
-            )
-            .await
-    }
-
-    async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
-        Ok(())
-    }
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pool = sqlx::PgPool::connect(&std::env::var("DB_URL")?).await?;
+    sqlx::migrate!("./migrations").run(&pool).await?;
+    Ok(())
 }
 ```
 
@@ -131,6 +145,10 @@ tango-rs migrate                          # the tango tables
 cargo run --bin migrate                   # + the project's, with DB_URL it reads itself
 ```
 
+The one ordering rule is real: a project migration that adds a foreign key to
+`videos` needs the tango schema to exist first. Run `tango-rs migrate` before the
+project's migrator in deployment, not the other way around.
+
 ## The project's own endpoints
 
 `tango-api` is a library as well as a binary. A project with its own endpoints
@@ -139,16 +157,32 @@ configuration, the pool, the `{"error": "..."}` envelope, and the query-string
 extractor with the stock handlers - rather than copying handlers, which is how
 the two come to disagree.
 
+The router is generic over the project's state. The project wraps the stock
+`AppState`, implements one `FromRef`, and can then carry its own clients and
+configuration without a second state type or an untyped extension.
+
 The complete program is
 [`tango-api/examples/custom_api.rs`](../tango-api/examples/custom_api.rs),
 compiled by this workspace so it cannot rot. The shape of it:
 
 ```rust
 use std::sync::Arc;
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{Json, Router, extract::{FromRef, State}, routing::get};
 use tango_api::{AppState, config, db, errors::ApiError, router};
 
-fn users_router() -> Router<Arc<AppState>> {
+#[derive(Clone)]
+struct ProjectState {
+    tango: Arc<AppState>,
+    // mailer, cache, project config, ...
+}
+
+impl FromRef<ProjectState> for Arc<AppState> {
+    fn from_ref(state: &ProjectState) -> Self {
+        state.tango.clone()
+    }
+}
+
+fn users_router() -> Router<ProjectState> {
     Router::new().route("/users/health", get(users_health))
 }
 
@@ -164,9 +198,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load();
     let pool = db::connect(&config).await?;
 
-    let app = router()
+    let state = ProjectState { tango: Arc::new(AppState::new(pool)) };
+    let app = router::<ProjectState>()
         .merge(users_router())
-        .with_state(Arc::new(AppState { pool }));
+        .with_state(state);
 
     let addr: std::net::SocketAddr = config.server_addr().parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -175,15 +210,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Two details that matter:
+Three details that matter:
 
-- **One pool, one state type.** The stock routes extract
-  `State<Arc<AppState>>`, and handlers downstream of the merge extract the same
-  value. A project that needs more than the pool should carry it in an axum
-  layer or extension; two state types cannot meet in one router.
+- **One router, one state type.** The stock handlers extract
+  `State<Arc<AppState>>`; the project's state provides it through `FromRef`.
+  Project handlers extract `State<ProjectState>` for their own fields.
 - **The stock binary's trace and 30-second timeout layers are its own choice.**
   They are applied in `tango-api/src/main.rs`, not in `router()`, so a custom
   server adds whatever layers it wants.
+- **Do not add project endpoints to `tango-api`.** The stock crate stays a
+  generic read view. A single API that serves several projects is a gateway,
+  which is a separate service that composes these routers.
 
 ## Updating a project
 
@@ -215,6 +252,28 @@ If a bump breaks a compile, that is a genuine change to a table or function the
 project used; [rpc.md](rpc.md) has the version table, and the release notes for
 the tag name the replacements.
 
+## One database per project
+
+The supported tenancy model is one database per project, selected by profile:
+
+```dotenv
+DB_URL=postgresql://tango:...@localhost:5432/project_3
+```
+
+The CLI's `--profile` and the API's `TANGO_PROFILE` already resolve
+`DB_URL_<PROFILE>`, so a project can keep dev and staging apart without a config
+file. Separate databases keep migrations, backups, permissions, and upgrades
+independent, and they avoid the table-name collisions that a shared corpus
+would create.
+
+Two projects that are *frontends over the same corpus* are the other case: one
+database, several API binaries. That is still one corpus, not two.
+
+Many independent corpora in one database would need Postgres schema support
+(`tango.*`), which the SQL currently does not have - it is written against
+`public`. Do not emulate it with table prefixes; use a database per corpus until
+schema support exists.
+
 ## Maintaining tango-rs for downstream projects
 
 The release checklist is short, and one item is not optional:
@@ -245,6 +304,7 @@ first caller to hit the old function gets the old behaviour.
 - **No published crates.** Internal git tags are enough for one machine or one
   organisation, and publishing is gated on the license decision, which is
   still open.
-- **No scaffolding command.** `tango-rs init` (writing a project's `.env` and
-  directories) is designed but not built; `bootstrap` in an existing project
-  directory already does the useful half.
+- **No scaffolding command.** The intended path is a tested template project,
+  not a hand-rolled generator: a template that CI copies and compiles cannot
+  rot the way generated strings do. `tango-rs bootstrap` in an existing project
+  directory already does the useful half - `.env`, migrations, and `doctor`.
