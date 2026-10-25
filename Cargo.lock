@@ -1999,6 +1999,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "project-template"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "tango-api",
+ "tango-core",
+ "tokio",
+]
+
+[[package]]
 name = "ptr_meta"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

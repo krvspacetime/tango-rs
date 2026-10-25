@@ -1,0 +1,38 @@
+[package]
+name = "project-template"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# This manifest is copied out of the tango-rs repository, so it deliberately uses
+# no workspace inheritance: there is no `version.workspace = true` or
+# `edition.workspace = true` here, because the copy would have no workspace to
+# inherit from. It is a member of the tango-rs workspace only so that
+# `cargo check --workspace` compiles it; that is a convenience, not a dependency.
+#
+# Replace the two path dependencies with a git tag once the project stops living
+# next to the tool (see the README in this directory):
+#
+#   tango-api  = { git = "<repo-url>", tag = "v0.1.0" }
+#   tango-core = { git = "<repo-url>", tag = "v0.1.0" }
+
+[dependencies]
+# Serving HTTP next to the stock routes. Depends on tango-core itself, so a
+# project that only reads the corpus gets the schema and search contract through
+# this without compiling a harvester.
+tango-api = { path = "../../tango-api" }
+# The schema itself: the entities, the migrations, and the search contract. A
+# project that reads a tango table in its own handler, or wants to check that the
+# schema is current before applying its own, needs this directly.
+tango-core = { path = "../../tango-core" }
+
+anyhow = "1"
+axum = "0.8.9"
+sea-orm = { version = "2.0.3", features = [
+    "sqlx-postgres",
+    "runtime-tokio-rustls",
+    "macros",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.52.3", features = ["full"] }

@@ -12,12 +12,17 @@
 #   tango-rs       this package. the `tango-rs` binary: argument parsing and
 #                  output, nothing else.
 #
+# templates/project is a downstream project, kept in the workspace so `cargo
+# check --workspace` compiles it and a change to a library API cannot leave the
+# documented example broken. It is written to be copied out and built on its
+# own; CI checks that too. See docs/projects.md.
+#
 # A migration that changes a function signature is a change to the platform and
 # every consumer at once, and a workspace is what makes `cargo build --workspace`
 # and `cargo test --workspace` cover all four. One lockfile also means the
 # sea-orm versions cannot drift apart, which is the reason tango-api pins the
 # same version the harvester does.
-members = ["tango-api", "tango-core", "tango-harvest"]
+members = ["tango-api", "tango-core", "tango-harvest", "templates/project"]
 
 [package]
 name = "tango-rs"

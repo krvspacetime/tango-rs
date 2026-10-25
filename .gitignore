@@ -9,5 +9,9 @@ yt-dlp.exe
 # crate writes, in the same repository and built by `cargo build --workspace`.
 # It has no remote of its own, and its lockfile is the root one.
 #
+# templates/project/ is a workspace member too, so `cargo check --workspace`
+# compiles it. It is written to be copied out; its `.env` is covered by the rule
+# above, and `.env.example` is tracked.
+#
 # Note that git does not read a trailing "# comment" as a comment - it becomes
 # part of the pattern and matches nothing.
