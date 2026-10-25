@@ -19,19 +19,38 @@
 
 use std::sync::Arc;
 
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{
+    Json, Router,
+    extract::{FromRef, State},
+    routing::get,
+};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde_json::{Value, json};
 
 use tango_api::{AppState, config, db, errors::ApiError, router};
 
-/// The project's own routes.
+/// The project's own state.
 ///
-/// The state type is the stock `Arc<AppState>`, which is what makes the merge
-/// below a merge rather than a second server: a router has exactly one state
-/// type, and a project that invented its own would have to duplicate the stock
-/// routes to give them a pool.
-fn users_router() -> Router<Arc<AppState>> {
+/// It wraps the stock `AppState` rather than replacing it. The `FromRef` impl
+/// below is the only glue the stock handlers need: they extract
+/// `State<Arc<AppState>>` from this type exactly as they do from the stock one,
+/// so one router carries the shared pool *and* the project's own clients.
+#[derive(Clone)]
+struct ProjectState {
+    tango: Arc<AppState>,
+    // A real project adds its own fields here: a mailer, a cache, a config
+    // struct, an auth service. They are available to its handlers through
+    // `State<ProjectState>` without touching the stock routes.
+}
+
+impl FromRef<ProjectState> for Arc<AppState> {
+    fn from_ref(state: &ProjectState) -> Self {
+        state.tango.clone()
+    }
+}
+
+/// The project's own routes.
+fn users_router() -> Router<ProjectState> {
     Router::new().route("/users/health", get(users_health))
 }
 
@@ -65,9 +84,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load();
     let pool = db::connect(&config).await?;
 
-    let app = router()
+    let state = ProjectState {
+        tango: Arc::new(AppState::new(pool)),
+    };
+
+    let app = router::<ProjectState>()
         .merge(users_router())
-        .with_state(Arc::new(AppState { pool }));
+        .with_state(state);
 
     let addr: std::net::SocketAddr = config.server_addr().parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

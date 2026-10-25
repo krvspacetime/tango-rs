@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{FromRef, Path, State},
     routing::get,
 };
 use std::sync::Arc;
@@ -16,7 +16,11 @@ use crate::{
     services::ServiceContext,
 };
 
-pub fn router() -> Router<Arc<AppState>> {
+pub fn router<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    Arc<AppState>: FromRef<S>,
+{
     Router::new()
         .route("/playlists", get(list_playlists))
         .route("/playlists/{id}", get(get_playlist))

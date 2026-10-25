@@ -26,8 +26,8 @@ USAGE:
 
 ENVIRONMENT:
     PORT, HOST                 where to listen (default 127.0.0.1:3000)
-    DB_URL, or DB_*           the database to read
-    TANGO_PROFILE             selects DB_URL_<PROFILE>
+    DB_URL                     the database to read
+    TANGO_PROFILE              selects DB_URL_<PROFILE>
     RUST_LOG                   log filter (default tango_api=info)
 ";
 
@@ -116,9 +116,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let state = Arc::new(AppState { pool });
+    let state = Arc::new(AppState::new(pool));
 
-    let app = router()
+    let app = router::<Arc<AppState>>()
         // A search across a large transcript corpus is not instant, and a client
         // that cannot tell a slow query from a dead server will retry into a
         // pile-up.
