@@ -1,0 +1,55 @@
+name: CI
+
+# Two things are checked, and the second is the point of shipping a template:
+#
+#   1. the workspace as one unit - format, compile every target, test; and
+#   2. the template as the standalone crate a downstream project sees.
+#
+# A template that only ever compiles as a workspace member can quietly start
+# relying on workspace inheritance, and the failure arrives in someone else's
+# project. The second job copies the tree out, removes the workspace root, and
+# builds the template exactly the way a copy would be built.
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workspace:
+    name: workspace
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Check every target
+        run: cargo check --workspace --all-targets
+      - name: Test
+        run: cargo test --workspace
+
+  template:
+    name: template (standalone)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Export the tree without a workspace root
+        run: |
+          mkdir -p "$RUNNER_TEMP/standalone"
+          git archive --format=tar HEAD | tar -x -C "$RUNNER_TEMP/standalone"
+          # Remove the workspace manifest so the template's path dependencies
+          # are resolved the way a copy would resolve them: `templates/project`
+          # becomes its own workspace root, and `tango-api`/`tango-core` beside
+          # it become standalone packages.
+          rm -f "$RUNNER_TEMP/standalone/Cargo.toml" "$RUNNER_TEMP/standalone/Cargo.lock"
+      - name: Build the template as a standalone crate
+        working-directory: ${{ runner.temp }}/standalone/templates/project
+        run: cargo check --all-targets
