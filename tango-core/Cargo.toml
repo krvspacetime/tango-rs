@@ -2,13 +2,19 @@
 name = "tango-core"
 version = "0.1.0"
 edition = "2024"
-description = "YouTube metadata harvesting and search: schema, backends, and pipelines"
+description = "The tango schema, entities, migrations, and search contract"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+chrono = { version = "0.4.45", features = ["serde"] }
 dotenvy = "0.15.7"
-sea-orm = { version = "2.0.3", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+sea-orm = { version = "2.0.3", features = [
+    "sqlx-postgres",
+    "runtime-tokio-rustls",
+    "macros",
+] }
 # Pinned to the same version as sea-orm above. The SeaORM migration docs target
 # 2.0.x; the 1.1 line has had no release since Nov 2025.
 #
@@ -20,9 +26,6 @@ sea-orm = { version = "2.0.3", features = ["sqlx-postgres", "runtime-tokio-rustl
 # own `migrate` subcommand and never shells out to the standalone CLI, so that
 # is several minutes of build time spent on a binary nothing calls.
 sea-orm-migration = { version = "2.0.3", default-features = false, features = ["sqlx-postgres", "runtime-tokio-rustls"] }
-tokio = { version = "1.52.3", features = ["full"] }
-reqwest = { version = "0.12", features = ["json"] }
-chrono = { version = "0.4.45", features = ["serde"] }
 
 [dev-dependencies]
 # Only for `tests/migration_lock.rs`, which hashes the released migration SQL.

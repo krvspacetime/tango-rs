@@ -1,5 +1,5 @@
 use argh::FromArgs;
-use tango_core::models::events::Event;
+use tango_harvest::models::events::Event;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YoutubeBackendType {

@@ -1,79 +1,58 @@
-use crate::constants::DEFAULT_YTDLP;
-use anyhow::{Result, anyhow};
-use std::path::{Path, PathBuf};
+//! Environment and database selection, shared by every crate.
+//!
+//! This is the half of configuration that the harvester, the API and a
+//! downstream project all need: find the `.env`, and turn a profile name into a
+//! connection string. The harvester-specific settings - where yt-dlp lives and
+//! whether a YouTube Data API key is configured - live in
+//! `tango-harvest::config`, so a crate that only reads the database never has to
+//! know they exist.
 
-/// Assembled from `DB_URL` or from the individual `DB_*` settings. Only the
-/// finished URL is needed downstream, so the individual parts are not exposed.
-pub struct AppConfig {
+use anyhow::{Result, anyhow};
+use std::path::PathBuf;
+
+/// A resolved database connection, and the profile it came from.
+///
+/// The profile is carried only for logging: the finished URL is the only thing
+/// a caller needs.
+pub struct DbConfig {
     db_url: String,
-    /// The profile the URL came from, for logging. None means the default.
     profile: Option<String>,
-    yt_dlp: PathBuf,
-    youtube_api_key: Option<String>,
 }
 
-impl AppConfig {
+impl DbConfig {
     /// `profile` selects a database by name; see [`resolve_db_url`].
     pub fn load(profile: Option<&str>) -> Result<Self> {
         load_env();
 
         let (db_url, profile) = resolve_db_url(profile)?;
-
-        Ok(Self {
-            db_url,
-            profile,
-            yt_dlp: resolve_ytdlp().unwrap_or_else(|_| PathBuf::from(DEFAULT_YTDLP)),
-            youtube_api_key: std::env::var("YOUTUBE_API_KEY")
-                .ok()
-                .map(|k| k.trim().to_string())
-                .filter(|k| !k.is_empty()),
-        })
+        Ok(Self { db_url, profile })
     }
 
-    /// The Data API v3 key, or a message saying how to set one.
+    /// Loads the profile from an environment variable, then resolves it.
     ///
-    /// Called only when the v3 backend is selected, so a yt-dlp-only setup
-    /// never needs a key.
-    pub fn require_youtube_api_key(&self) -> anyhow::Result<&str> {
-        self.youtube_api_key.as_deref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "--backend v3 needs a YouTube Data API key. Set YOUTUBE_API_KEY in .env, \
-                 or use --backend ytdlp."
-            )
-        })
+    /// The CLI takes a `--profile` argument; a server has no command line worth
+    /// parsing for this, so `tango-api` reads `TANGO_PROFILE` through here. One
+    /// resolver, two front doors.
+    pub fn from_env_var(profile_var: &str) -> Result<Self> {
+        let profile = profile_from_env(profile_var);
+        Self::load(profile.as_deref())
     }
 
     pub fn postgres_connection_string(&self) -> &str {
         &self.db_url
     }
 
-    /// The profile in use, for the startup line. None is the default database.
+    /// The profile in use, for a startup line. None is the default database.
     pub fn profile_name(&self) -> Option<&str> {
         self.profile.as_deref()
     }
-
-    pub fn yt_dlp(&self) -> &Path {
-        &self.yt_dlp
-    }
-
-    /// Whether an API key is configured, without the error path that
-    /// `require_youtube_api_key` would force a caller to handle.
-    pub fn youtube_api_key_present(&self) -> bool {
-        self.youtube_api_key.is_some()
-    }
 }
 
-/// Loads the first `.env` found walking up from the working directory.
-///
-/// `dotenvy::dotenv()` reads only the current directory. That is enough when
-/// the binary runs from the project root, which is the documented way to run
-/// it, but not from a subdirectory - and `tango-api/` lives in one and shares
-/// this file. So both walk up, and one `.env` configures both.
 /// The first `.env` at or above the working directory, if there is one.
 ///
 /// Public because `bootstrap` needs to know whether the file exists before it
-/// decides to write one, and walking up twice would be two definitions of
-/// where configuration lives.
+/// decides to write one, and walking up twice would be two definitions of where
+/// configuration lives.
 pub fn env_file() -> Option<PathBuf> {
     let mut dir = std::env::current_dir().ok()?;
     loop {
@@ -87,22 +66,39 @@ pub fn env_file() -> Option<PathBuf> {
 
 /// Loads the first `.env` found walking up from the working directory.
 ///
-/// `dotenvy::dotenv()` reads only the current directory. That is enough when the
-/// binary runs from the project root, which is the documented way to run
-/// it, but not from a subdirectory - and `tango-api/` lives in one and shares
-/// this file. So both walk up, and one `.env` configures both.
-fn load_env() {
-    match env_file() {
+/// `dotenvy::dotenv()` reads only the current directory. That is enough when a
+/// binary runs from the project root, which is the documented way to run it,
+/// but not from a subdirectory - and `tango-api/` lives in one and shares this
+/// file. So every binary walks up, and one `.env` configures all of them.
+///
+/// Returns the file that was loaded, so a caller that wants to log it can.
+/// Nothing found is not an error: every setting can also come from the real
+/// environment, and the error that follows is about a missing `DB_URL`, which is
+/// more useful than "no .env here".
+pub fn load_env() -> Option<PathBuf> {
+    let path = env_file();
+
+    match &path {
         Some(path) => {
-            let _ = dotenvy::from_path(&path);
+            let _ = dotenvy::from_path(path);
         }
-        // Nothing found. Not an error on its own: every setting can also come
-        // from the real environment, and the error that follows is about a
-        // missing DB_URL, which is more useful than "no .env here".
         None => {
             let _ = dotenvy::dotenv();
         }
     }
+
+    path
+}
+
+/// The profile named by an environment variable, trimmed and empty-as-none.
+///
+/// Kept here rather than in the API so `TANGO_PROFILE` and the CLI's
+/// `--profile` cannot disagree about what an empty value means.
+pub fn profile_from_env(var: &str) -> Option<String> {
+    std::env::var(var)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// Resolves the connection string, and which profile it came from.
@@ -152,22 +148,4 @@ fn resolve_db_url(profile: Option<&str>) -> Result<(String, Option<String>)> {
              which is what your provider gives you."
         )),
     }
-}
-fn resolve_ytdlp() -> Result<PathBuf> {
-    let path =
-        PathBuf::from(std::env::var("YTDLP_PATH").unwrap_or_else(|_| DEFAULT_YTDLP.to_string()));
-
-    let resolved = if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-
-    anyhow::ensure!(
-        resolved.exists(),
-        "yt-dlp not found at: {}",
-        resolved.display()
-    );
-
-    Ok(resolved)
 }

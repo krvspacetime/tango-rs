@@ -2,14 +2,14 @@ mod bootstrap;
 mod cli;
 
 use crate::cli::YoutubeBackendType;
-use tango_core::app::App;
-use tango_core::app_v3::V3App;
-use tango_core::config::AppConfig;
 use tango_core::migration;
-use tango_core::models::events::Event;
-use tango_core::services::db::DbService;
-use tango_core::services::youtube::v3::YoutubeV3Client;
-use tango_core::services::youtube::ytdlp::YtdlpBackend;
+use tango_harvest::app::App;
+use tango_harvest::app_v3::V3App;
+use tango_harvest::config::AppConfig;
+use tango_harvest::models::events::Event;
+use tango_harvest::services::db::DbService;
+use tango_harvest::services::youtube::v3::YoutubeV3Client;
+use tango_harvest::services::youtube::ytdlp::YtdlpBackend;
 
 /// Applies or inspects schema migrations.
 ///
@@ -92,7 +92,7 @@ async fn run_categorize(
     timeout: Option<std::time::Duration>,
 ) -> anyhow::Result<()> {
     let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
-    let categorizer = tango_core::categorize::Categorizer::new(
+    let categorizer = tango_harvest::categorize::Categorizer::new(
         std::sync::Arc::new(DbService::new(db)),
         config.yt_dlp().to_path_buf(),
         timeout,
@@ -400,22 +400,22 @@ async fn run_transcript(
     let channel = match cmd.channel.as_deref() {
         None => None,
         Some(input) => {
-            let selector = tango_core::services::youtube::v3::selector::parse_channel_selector(input)
+            let selector = tango_harvest::services::youtube::v3::selector::parse_channel_selector(input)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
                         "could not read a channel id or handle from {input:?}. Expected a                          UC... id, an @handle, or a channel URL."
                     )
                 })?;
             Some(match selector {
-                tango_core::services::youtube::v3::selector::ChannelSelector::Handle(handle) => {
+                tango_harvest::services::youtube::v3::selector::ChannelSelector::Handle(handle) => {
                     handle
                 }
-                tango_core::services::youtube::v3::selector::ChannelSelector::Id(id) => id,
+                tango_harvest::services::youtube::v3::selector::ChannelSelector::Id(id) => id,
             })
         }
     };
 
-    let filter = tango_core::transcript_filter::TranscriptFilter::new(
+    let filter = tango_harvest::transcript_filter::TranscriptFilter::new(
         channel.as_deref(),
         &cmd.id,
         &cmd.tab,
@@ -432,17 +432,17 @@ async fn run_transcript(
         eprintln!("[transcript] filter: {filter}");
     }
 
-    let source_policy: tango_core::services::youtube::subtitle_policy::SubtitleSourcePolicy = cmd
-        .source
-        .parse()
-        .map_err(|e: String| anyhow::anyhow!("--source: {e}"))?;
-    let language_match: tango_core::services::youtube::subtitle_policy::LanguageMatch = cmd
+    let source_policy: tango_harvest::services::youtube::subtitle_policy::SubtitleSourcePolicy =
+        cmd.source
+            .parse()
+            .map_err(|e: String| anyhow::anyhow!("--source: {e}"))?;
+    let language_match: tango_harvest::services::youtube::subtitle_policy::LanguageMatch = cmd
         .match_mode
         .parse()
         .map_err(|e: String| anyhow::anyhow!("--match-mode: {e}"))?;
 
     let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
-    let runner = tango_core::transcript::runner::TranscriptRunner::new(
+    let runner = tango_harvest::transcript::runner::TranscriptRunner::new(
         std::sync::Arc::new(DbService::new(db)),
         config.yt_dlp().to_path_buf(),
         timeout,
@@ -451,7 +451,7 @@ async fn run_transcript(
     let report = runner
         .run(
             &filter,
-            &tango_core::transcript::runner::TranscriptOptions {
+            &tango_harvest::transcript::runner::TranscriptOptions {
                 limit: cmd.limit,
                 languages: cmd.lang,
                 source_policy,
@@ -475,7 +475,7 @@ async fn run_transcript(
 /// to answer it was SQL.
 async fn run_status(config: &AppConfig, cmd: cli::StatusCommand) -> anyhow::Result<()> {
     let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
-    let reader = tango_core::status::StatusReader::new(std::sync::Arc::new(DbService::new(db)));
+    let reader = tango_harvest::status::StatusReader::new(std::sync::Arc::new(DbService::new(db)));
     reader.read(cmd.channel.as_deref()).await?;
     Ok(())
 }
@@ -486,7 +486,7 @@ async fn run_status(config: &AppConfig, cmd: cli::StatusCommand) -> anyhow::Resu
 /// job. A missing API key is a warning, not a failure: the yt-dlp backend does
 /// not need one.
 async fn run_doctor(config: &AppConfig) -> anyhow::Result<()> {
-    let report = tango_core::doctor::run(config).await;
+    let report = tango_harvest::doctor::run(config).await;
     println!("{report}");
 
     if report.has_failure() {
@@ -506,7 +506,7 @@ async fn main() -> anyhow::Result<()> {
     // Ctrl+C asks a harvest to stop; it does not kill it. Installed before any
     // work so a long listing is interruptible too, and the listener lives for
     // the life of the process.
-    tango_core::cancel::install();
+    tango_harvest::cancel::install();
 
     // 2. Bootstrap runs before configuration, because it may be the thing that
     //    creates it. Every other subcommand assumes a readable config and
@@ -568,12 +568,12 @@ async fn main() -> anyhow::Result<()> {
             // The queue is drained, so the videos harvested before the Ctrl+C
             // are committed. What did not run did not run, and a scripted
             // harvest must be able to see that.
-            if tango_core::cancel::is_cancelled() {
+            if tango_harvest::cancel::is_cancelled() {
                 eprintln!(
                     "[summary] stopped by Ctrl+C. Harvested rows are committed; re-run the same \
                      command to continue."
                 );
-                std::process::exit(tango_core::cancel::EXIT_CODE_INTERRUPTED);
+                std::process::exit(tango_harvest::cancel::EXIT_CODE_INTERRUPTED);
             }
         }
     }

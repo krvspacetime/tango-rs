@@ -68,7 +68,7 @@ pub async fn run(profile: Option<&str>) -> anyhow::Result<()> {
     // 2. Resolve it. A missing or malformed value stops here, before any
     //    connection, so the message is about the setting rather than about
     //    sqlx.
-    let config = match tango_core::config::AppConfig::load(profile) {
+    let config = match tango_harvest::config::AppConfig::load(profile) {
         Ok(config) => config,
         Err(e) => {
             eprintln!("[bootstrap] cannot read the database settings: {e:#}");
@@ -127,7 +127,7 @@ pub async fn run(profile: Option<&str>) -> anyhow::Result<()> {
     //    not, and a second opinion of its own would be a second thing to keep
     //    in step.
     println!();
-    let report = tango_core::doctor::run(&config).await;
+    let report = tango_harvest::doctor::run(&config).await;
     println!("{report}");
 
     if report.has_failure() {

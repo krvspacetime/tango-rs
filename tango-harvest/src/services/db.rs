@@ -5,17 +5,17 @@ use sea_orm::{
 use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::entities::channel;
-use crate::entities::playlist;
-use crate::entities::playlist_video;
-use crate::entities::transcript;
-use crate::entities::transcript_document;
-use crate::entities::video;
 use crate::models::youtube::{ChannelAbout, PlaylistDetail, SubtitleAvailability, VideoRecord};
 use crate::models::youtube_v3::{ChannelDetails, PlaylistMemberRow, PlaylistRow, VideoRow};
 use crate::status::StatusReport;
 use crate::transcript::ParsedCue;
 use crate::transcript_filter::TranscriptFilter;
+use tango_core::entities::channel;
+use tango_core::entities::playlist;
+use tango_core::entities::playlist_video;
+use tango_core::entities::transcript;
+use tango_core::entities::transcript_document;
+use tango_core::entities::video;
 
 /// Cue rows per INSERT when storing a transcript.
 ///

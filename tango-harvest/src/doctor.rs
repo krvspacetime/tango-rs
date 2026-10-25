@@ -15,8 +15,8 @@ use std::time::Duration;
 use sea_orm::{ConnectOptions, ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 
 use crate::config::AppConfig;
-use crate::migration;
 use crate::services::youtube::ytdlp::YtdlpBackend;
+use tango_core::migration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {

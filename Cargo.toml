@@ -1,18 +1,23 @@
 [workspace]
-# One repository, three crates, one lockfile:
+# One repository, four crates, one lockfile:
 #
-#   tango-core   the library. schema, backends, the harvest and search
-#                pipelines, and everything the two binaries must agree on.
-#   tango-rs     this package. the `tango-rs` binary: argument parsing and
-#                output, nothing else.
-#   tango-api    the read-only HTTP view of the same database.
+#   tango-core     the stable platform. schema, entities, migrations, and the
+#                  search contract. This is what the API and downstream
+#                  projects depend on.
+#   tango-harvest  the harvester. backends, harvest pipelines, transcripts,
+#                  doctor. Depends on tango-core, never the other way around.
+#   tango-api      the read-only HTTP view of the same database. Depends on
+#                  tango-core only, so serving the corpus does not compile a
+#                  harvester.
+#   tango-rs       this package. the `tango-rs` binary: argument parsing and
+#                  output, nothing else.
 #
-# A migration that changes a function signature is a change to the library and
-# both binaries at once, and a workspace is what makes `cargo build --workspace`
-# and `cargo test --workspace` cover all three. One lockfile also means the
+# A migration that changes a function signature is a change to the platform and
+# every consumer at once, and a workspace is what makes `cargo build --workspace`
+# and `cargo test --workspace` cover all four. One lockfile also means the
 # sea-orm versions cannot drift apart, which is the reason tango-api pins the
 # same version the harvester does.
-members = ["tango-api", "tango-core"]
+members = ["tango-api", "tango-core", "tango-harvest"]
 
 [package]
 name = "tango-rs"
@@ -21,6 +26,7 @@ edition = "2024"
 description = "Harvest YouTube metadata into PostgreSQL, and search it"
 [dependencies]
 tango-core = { path = "tango-core" }
+tango-harvest = { path = "tango-harvest" }
 anyhow = "1"
 argh = "0.1.19"
 serde_json = "1"
