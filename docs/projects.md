@@ -20,6 +20,13 @@ project-3/
   migrations/        optionally: the project's own tables
 ```
 
+A working version of exactly this is
+[`templates/project/`](../templates/project/) in this repository: copy it,
+rename the package, and fill in the `.env`. It is a workspace member so `cargo
+check --workspace` compiles it, and CI additionally copies it out and builds it
+with no workspace around it, so it cannot rot without failing a build. The rest
+of this document is the reasoning behind what is in it.
+
 The binaries are installed once, from this repository or a release:
 
 ```powershell
@@ -304,7 +311,9 @@ first caller to hit the old function gets the old behaviour.
 - **No published crates.** Internal git tags are enough for one machine or one
   organisation, and publishing is gated on the license decision, which is
   still open.
-- **No scaffolding command.** The intended path is a tested template project,
-  not a hand-rolled generator: a template that CI copies and compiles cannot
-  rot the way generated strings do. `tango-rs bootstrap` in an existing project
-  directory already does the useful half - `.env`, migrations, and `doctor`.
+
+Scaffolding is no longer on this list. [`templates/project/`](../templates/project/)
+is the answer to "how do I start a project": a tested template, copied rather
+than generated, because a template that CI compiles cannot rot the way generated
+strings do. `tango-rs bootstrap` in an existing project directory does the other
+useful half - `.env`, migrations, and `doctor`.

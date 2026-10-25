@@ -478,6 +478,7 @@ tango-core/     the stable platform: schema, entities, migrations, search contra
 tango-harvest/  the harvester: backends, harvest pipelines, transcripts, doctor
 tango-api/      the read-only HTTP view: library and stock binary
 src/            the tango-rs binary: argument parsing and output
+templates/project/  a downstream project to copy: own tables, own endpoints
 ```
 
 One repository, four crates, one lockfile. The API and the harvester have to
@@ -498,7 +499,9 @@ four.
 merges its own endpoints into `tango_api::router()` instead of forking this
 one - see [docs/projects.md](docs/projects.md). The router is generic over the
 project's state, so the project can carry its own clients and configuration
-alongside the shared pool.
+alongside the shared pool. `templates/project/` is a complete, compiled project
+of that shape to copy: its own `.env`, its own side table, and its own endpoints
+next to the stock ones.
 
 ### Data model
 
