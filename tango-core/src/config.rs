@@ -38,6 +38,28 @@ impl DbConfig {
         Self::load(profile.as_deref())
     }
 
+    /// A connection string supplied by the caller, not by the environment.
+    ///
+    /// The two front doors above assume what this project's own binaries have:
+    /// a `.env`, or environment variables, and nothing else. A downstream
+    /// project that stitches tango into a larger server usually does not work
+    /// that way - its configuration comes from its own file, its flags, or a
+    /// secret manager - and the only ways to reuse a URL through the other
+    /// constructors would be to write it into the process environment first
+    /// (`unsafe { std::env::set_var(...) }` since edition 2024) or to re-derive
+    /// the connection options by hand. This is the way in.
+    ///
+    /// Nothing is read here: no `.env` is loaded and no variable is consulted,
+    /// so a caller that uses this cannot accidentally end up on a database it
+    /// did not name. `profile_name` is `None`, because there is no profile - the
+    /// URL is the whole answer.
+    pub fn from_url(url: impl Into<String>) -> Self {
+        Self {
+            db_url: url.into(),
+            profile: None,
+        }
+    }
+
     pub fn postgres_connection_string(&self) -> &str {
         &self.db_url
     }
@@ -101,6 +123,16 @@ pub fn profile_from_env(var: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// The environment key a profile reads: `staging` means `DB_URL_STAGING`.
+///
+/// A name rather than a config file. Uppercased and stripped of dashes so a
+/// profile with a hyphen in it - `my-test`, the kind a branch name produces -
+/// is still a valid shell variable, and the CLI and the API cannot drift into
+/// deriving two different keys from the same word.
+fn profile_key(name: &str) -> String {
+    format!("DB_URL_{}", name.to_uppercase().replace('-', "_"))
+}
+
 /// Resolves the connection string, and which profile it came from.
 ///
 /// `DB_URL`, and nothing else. A profile is a name for a database resolved by
@@ -126,7 +158,7 @@ pub fn profile_from_env(var: &str) -> Option<String> {
 /// meant two things to document, and a URL is what every provider hands you.
 fn resolve_db_url(profile: Option<&str>) -> Result<(String, Option<String>)> {
     if let Some(name) = profile {
-        let key = format!("DB_URL_{}", name.to_uppercase().replace('-', "_"));
+        let key = profile_key(name);
         return match std::env::var(&key) {
             Ok(url) if !url.trim().is_empty() => Ok((url, Some(name.to_string()))),
             _ => Err(anyhow!(
@@ -147,5 +179,38 @@ fn resolve_db_url(profile: Option<&str>) -> Result<(String, Option<String>)> {
              postgresql://user:password@host:5432/database?sslmode=require — \
              which is what your provider gives you."
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_url_needs_nothing_from_the_environment() {
+        let url = "postgresql://user:pw@example.invalid:5432/thing?sslmode=require";
+        let config = DbConfig::from_url(url);
+
+        assert_eq!(config.postgres_connection_string(), url);
+        // No profile, because no profile selected it: the URL is the answer.
+        assert_eq!(config.profile_name(), None);
+    }
+
+    #[test]
+    fn from_url_accepts_anything_that_becomes_a_string() {
+        assert_eq!(
+            DbConfig::from_url(String::from("postgres://a/b")).postgres_connection_string(),
+            "postgres://a/b"
+        );
+    }
+
+    /// The profile convention, tested where it is defined rather than through a
+    /// binary: `--profile staging` and `TANGO_PROFILE=staging` must resolve to
+    /// the same key, and a profile name is not an arbitrary string.
+    #[test]
+    fn a_profile_name_is_a_variable_name() {
+        assert_eq!(profile_key("staging"), "DB_URL_STAGING");
+        assert_eq!(profile_key("my-test"), "DB_URL_MY_TEST");
+        assert_eq!(profile_key("Dev"), "DB_URL_DEV");
     }
 }
