@@ -8,12 +8,12 @@
 --
 -- Applied by the project's own `migrate` command, which is separate from
 -- `tango-rs migrate`. The two ledgers are independent: tango owns
--- `seaql_migrations`, and this file is written to be re-runnable.
+-- `seaql_migrations`, and this file is recorded in `project_migrations`.
 --
--- One statement, deliberately. The project's `migrate` runs it with
--- `execute_unprepared`, which sends a single command; split a growing schema
--- into one file per change, or switch to a real migrator with its own ledger.
--- Either way, never edit a tango table here.
+-- One statement per file, deliberately: `migrate` sends each file as a single
+-- command. A second change is a new `0002_...` file with an entry in
+-- `MIGRATIONS`, not an edit here - this file has run somewhere already, and its
+-- content is never read again. Never edit a tango table here.
 
 CREATE TABLE IF NOT EXISTS project_notes (
   video_id   text PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,

@@ -13,7 +13,7 @@ so it cannot drift without failing the build.
 
 | File | What it is |
 | --- | --- |
-| `src/main.rs` | Wrap the stock `AppState`, implement one `FromRef`, merge your routes into `tango_api::router()`, serve |
+| `src/main.rs` | Wrap the stock `AppState`, implement one `FromRef`, merge your routes into `tango_api::router()`, serve, and run the project's own migrations |
 | `migrations/0001_project_notes.sql` | A side table that references `videos` without changing it |
 | `.env.example` | The project's database, one per project |
 | `Cargo.toml` | Path dependencies on `tango-api` and `tango-core`, ready to become a git tag |
@@ -26,8 +26,10 @@ short version:
   `seaql_migrations`. Everything else is yours. Reference the tango tables by
   foreign key; never `ALTER` them.
 - **Two ledgers.** `tango-rs migrate` writes `seaql_migrations`. Your migrations
-  are separate and run after it. This template's `migrate` refuses to run until
-  the tango schema is current, so the order cannot be got wrong by accident.
+  run after it and are recorded in `project_migrations`, which tango never reads.
+  This template's `migrate` refuses to run until the tango schema is current, so
+  the order cannot be got wrong by accident. A second change is a new file plus
+  an entry in `MIGRATIONS`, not an edit to a file that has already run.
 - **One database per project.** Set `DB_URL` to your own database. Profiles
   (`--profile`, `TANGO_PROFILE`) select `DB_URL_<NAME>` for dev/staging.
 - **Merge, do not fork.** Depend on `tango-api` as a library. Do not copy

@@ -134,8 +134,15 @@ That still applies correctly - each migrator only looks at its own names - but
 prefix names (`project_0001_...`) and treat `down` as a testing tool, not an
 operation.
 
-A plain `.sql` file applied with `psql` is enough for a small project; a
-`sqlx::migrate!` runner is the next step up:
+A plain `.sql` file applied with `psql` is enough for a small project, and the
+template files are written to be re-runnable, but a file that has been applied
+somewhere must never be edited: its content is not read again, so a change to it
+is invisible until the day a fresh database is built from it. The template
+therefore has a ledger of its own - `project_migrations`, one row per applied
+file, written in the same transaction as the file - which is roughly thirty
+lines and enough for a project of any size that only adds tables. A
+`sqlx::migrate!` runner is the next step up when ordering, reversibility, or
+checksums start to matter:
 
 ```rust
 // src/bin/migrate.rs - the project's own tables, run after `tango-rs migrate`
@@ -229,6 +236,27 @@ Three details that matter:
 - **Do not add project endpoints to `tango-api`.** The stock crate stays a
   generic read view. A single API that serves several projects is a gateway,
   which is a separate service that composes these routers.
+
+`config::Config::load()` panics when `DB_URL` is missing, which is the right
+failure for a binary that has nothing to do without a database. A project that
+already has a configuration of its own - a file, flags, a secret manager - has
+three other doors, so it does not have to put a URL into the process environment
+just to reach the pool:
+
+```rust
+// The database is mine; HOST and PORT still come from the environment.
+let config = config::Config::with_db(DbConfig::from_url(url))?;
+
+// Both are mine; nothing is read from the environment.
+let config = config::Config::new(DbConfig::from_url(url), "0.0.0.0", 8080);
+
+// Reading the environment, but reporting the failure instead of panicking.
+let config = config::Config::try_load()?;
+```
+
+This matters beyond tidiness: `db::connect` owns the pool size and the two
+connect timeouts, tuned for a managed instance. A project that builds its own
+`ConnectOptions` to keep its URL to itself inherits none of that.
 
 ## Updating a project
 

@@ -33,7 +33,7 @@ use axum::{
     extract::{FromRef, Path, State},
     routing::get,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, EntityTrait, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, EntityTrait, Statement, TransactionTrait};
 use serde::{Deserialize, Serialize};
 
 use tango_api::{AppState, config, db, errors::ApiError, router};
@@ -169,17 +169,31 @@ async fn put_note(
     }))
 }
 
-/// The project's own migration: its table, and only its table.
+/// The project's migrations, in order, with the id each is recorded under.
+///
+/// The id is the file name: reading the ledger and reading `migrations/` should
+/// agree at a glance. `include_str!` keeps a single copy of the SQL, so the file
+/// in the repository is the file that ran.
+const MIGRATIONS: &[(&str, &str)] = &[(
+    "0001_project_notes",
+    include_str!("../migrations/0001_project_notes.sql"),
+)];
+
+/// The project's own migration: its tables, and only its tables.
 ///
 /// The ordering rule is the one thing that matters. The foreign key in
 /// `project_notes` needs `videos` to exist, so this refuses to run until tango's
 /// schema is current - which is more useful than a foreign-key error naming a
 /// table the project did not create.
 ///
-/// It then runs the one embedded statement. `include_str!` keeps a single copy
-/// of the SQL, and `IF NOT EXISTS` makes a second run harmless. A project whose
-/// migrations grow past one file switches to a real migrator with its own
-/// ledger; the rule that does not change is that it touches only its own tables.
+/// The ledger is `project_migrations`, which tango never reads. Each file is
+/// applied in its own transaction *with* its ledger row, so a migration that
+/// fails halfway cannot be recorded as done. One file is not much of a ledger,
+/// but the shape is the point: adding `0002_...` is an entry in `MIGRATIONS` and
+/// a file, and nothing else changes. A project whose migrations grow past this -
+/// ordering between them, reversibility, checksums - switches to
+/// `sea-orm-migration` or `sqlx::migrate!`, and the rule that survives the
+/// switch is the one below: only the project's own tables.
 async fn migrate(pool: &sea_orm::DatabaseConnection) -> anyhow::Result<()> {
     let pending = tango_core::migration::pending(pool).await?;
     if !pending.is_empty() {
@@ -190,8 +204,41 @@ async fn migrate(pool: &sea_orm::DatabaseConnection) -> anyhow::Result<()> {
         );
     }
 
-    pool.execute_unprepared(include_str!("../migrations/0001_project_notes.sql"))
+    // The project's own ledger. `seaql_migrations` is tango's; two ledgers in
+    // one database is what keeps `tango-rs migrate` from ever seeing a name it
+    // did not write.
+    pool.execute_unprepared(
+        "CREATE TABLE IF NOT EXISTS project_migrations (\
+             id text PRIMARY KEY,\
+             applied_at timestamptz NOT NULL DEFAULT now()\
+         )",
+    )
+    .await?;
+
+    for (id, sql) in MIGRATIONS {
+        let applied = pool
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT 1 FROM project_migrations WHERE id = $1",
+                [(*id).into()],
+            ))
+            .await?;
+        if applied.is_some() {
+            println!("{id}: already applied");
+            continue;
+        }
+
+        let txn = pool.begin().await?;
+        txn.execute_unprepared(sql).await?;
+        txn.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO project_migrations (id) VALUES ($1)",
+            [(*id).into()],
+        ))
         .await?;
+        txn.commit().await?;
+        println!("{id}: applied");
+    }
 
     println!("project schema up to date");
     Ok(())
