@@ -285,13 +285,17 @@ schema support exists.
 
 The release checklist is short, and one item is not optional:
 
-1. `cargo fmt --check` and `cargo test --workspace`.
-2. `scripts/lock-migrations.ps1 -Update` - **only at tag time.** Between tags,
+1. Bump `version` in `[workspace.package]` - one edit covers every crate - and
+   add the entry to `CHANGELOG.md`. The template under `templates/` keeps its
+   own literal version and is not part of a release.
+2. `cargo fmt --all -- --check` and `cargo test --workspace`.
+3. `scripts/lock-migrations.ps1 -Update` - **only at tag time.** Between tags,
    a new migration may still change, and that is fine; editing one that is
    already in the lock is not, and the test will say so.
-3. Bump the contract version if the SQL surface changed (see rpc.md).
-4. Tag, and write release notes: migrations added, contract version, breaking
-   changes.
+4. Bump the contract version if the SQL surface changed (see rpc.md).
+5. Tag `v<version>` with an annotated message: migrations added, contract
+   version, breaking changes. `CHANGELOG.md` is the long form a project reads
+   before moving its tag.
 
 The lock exists because the failure it prevents is silent and delayed: a
 database that applied a migration never reads it again, so an edit is invisible
@@ -305,12 +309,10 @@ first caller to hit the old function gets the old behaviour.
 
 ## What does not exist yet
 
-- **No tags yet.** Path dependencies are the way to start today; tags are a
-  `git tag` away when this repository is pushed somewhere the projects can
-  reach.
-- **No published crates.** Internal git tags are enough for one machine or one
-  organisation, and publishing is gated on the license decision, which is
-  still open.
+- **No published crates.** `v0.1.0` is a tag on this repository, so a project
+  can depend on it by git tag today. Publishing to crates.io is possible - the
+  license is decided and the per-crate license files are in place - but nothing
+  has been published, and a project does not need it: a tag is enough.
 
 Scaffolding is no longer on this list. [`templates/project/`](../templates/project/)
 is the answer to "how do I start a project": a tested template, copied rather

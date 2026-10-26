@@ -1,16 +1,17 @@
 [package]
 name = "tango-api"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "Read-only HTTP API over the database tango-rs writes"
 
 [dependencies]
-# The harvester's library, for the three things the two must agree about: the
-# schema, the `search_content` call, and what a search field or a query means.
-# These were duplicated here, which meant a change to a search signature had to
-# be made in both crates at once and a disagreement between them would be
-# silent - both answers look like plausible results.
-tango-core = { path = "../tango-core" }
+# The stable schema/search crate, for the three things every consumer must
+# agree about: the schema, the `search_content` call, and what a search field or
+# a query means. These were duplicated here, which meant a change to a search
+# signature had to be made in both crates at once and a disagreement between
+# them would be silent - both answers look like plausible results.
+tango-core = { path = "../tango-core", version = "0.1.0" }
 anyhow = "1"
 axum = "0.8.9"
 chrono = { version = "0.4.45", features = ["serde"] }

@@ -24,14 +24,34 @@
 # same version the harvester does.
 members = ["tango-api", "tango-core", "tango-harvest", "templates/project"]
 
-[package]
-name = "tango-rs"
+[workspace.package]
+# One version, one license, one edition for every crate here, so a release is a
+# single edit and a tag rather than four. Members opt in with
+# `version.workspace = true` and friends.
+#
+# templates/project deliberately does not: it is copied out of this repository
+# and must build with no workspace to inherit from, so it keeps its own literals.
+#
+# The license is the Rust convention - MIT OR Apache-2.0, the consumer's choice -
+# and `LICENSE-MIT` / `LICENSE-APACHE` sit next to each crate as well as at the
+# root, because cargo packages a crate from its own directory and would otherwise
+# ship an SPDX identifier without the text.
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package]
+name = "tango-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "Harvest YouTube metadata into PostgreSQL, and search it"
 [dependencies]
-tango-core = { path = "tango-core" }
-tango-harvest = { path = "tango-harvest" }
+# The version is what a published crate resolves against; the path is what this
+# checkout uses. cargo requires both for a path dependency that is also
+# publishable.
+tango-core = { path = "tango-core", version = "0.1.0" }
+tango-harvest = { path = "tango-harvest", version = "0.1.0" }
 anyhow = "1"
 argh = "0.1.19"
 serde_json = "1"
