@@ -52,7 +52,12 @@ jobs:
           # than whatever `main` happens to be.
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           # Every tag, so "is this the newest release" can be answered below.
+          # `fetch-depth: 0` is documented to bring tags with it, but the
+          # `--latest` decision is worth being explicit about: if the tag list
+          # came back empty, a backfill of v0.1.0 would be promoted to
+          # `releases/latest`.
           fetch-depth: 0
+          fetch-tags: true
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -96,7 +101,15 @@ jobs:
           # Only the newest tag becomes "latest". Without this, backfilling
           # v0.1.0 by hand would make `releases/latest` point at it.
           $newest = (git tag --list 'v*' --sort=-v:refname | Select-Object -First 1)
-          $latest = if ($newest -eq $tag) { '--latest' } else { '--latest=false' }
+          if (-not $newest) {
+            # Should not happen with `fetch-tags: true`. Refusing to guess is
+            # safe here: an unmarked release can be fixed with `gh release edit
+            # --latest`, a wrongly promoted one is noticed much later.
+            Write-Warning "no v* tags in this clone; $tag will not be marked latest"
+            $latest = '--latest=false'
+          }
+          elseif ($newest -eq $tag) { $latest = '--latest' }
+          else { $latest = '--latest=false' }
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
