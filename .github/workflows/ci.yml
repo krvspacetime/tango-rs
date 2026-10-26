@@ -7,8 +7,9 @@ name: CI
 #
 # A template that only ever compiles as a workspace member can quietly start
 # relying on workspace inheritance, and the failure arrives in someone else's
-# project. The second job copies the tree out, removes the workspace root, and
-# builds the template exactly the way a copy would be built.
+# project. The second job exports the tree, rewrites the template's path
+# dependencies into the tag dependencies a copy would use, and builds it as a
+# package in its own right.
 
 on:
   push:
@@ -41,15 +42,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Export the tree without a workspace root
+      - name: Export the tree as the repository a copy would depend on
         run: |
-          mkdir -p "$RUNNER_TEMP/standalone"
-          git archive --format=tar HEAD | tar -x -C "$RUNNER_TEMP/standalone"
-          # Remove the workspace manifest so the template's path dependencies
-          # are resolved the way a copy would resolve them: `templates/project`
-          # becomes its own workspace root, and `tango-api`/`tango-core` beside
-          # it become standalone packages.
-          rm -f "$RUNNER_TEMP/standalone/Cargo.toml" "$RUNNER_TEMP/standalone/Cargo.lock"
+          set -euo pipefail
+          export_dir="$RUNNER_TEMP/standalone"
+          mkdir -p "$export_dir"
+          git archive --format=tar HEAD | tar -x -C "$export_dir"
+          cd "$export_dir"
+
+          # While the template lives here its dependencies are paths. A copy
+          # points at a tag instead, and that is the shape worth building: the
+          # export becomes its own repository, tagged v0.1.0, so the rewritten
+          # manifest resolves exactly the way a downstream project's would
+          # without requiring the tag to have been pushed anywhere.
+          #
+          # The template is excluded from the export's workspace, because a
+          # package inside a workspace directory is a member unless it is told
+          # otherwise - and being a member is the thing this job exists to rule
+          # out.
+          sed -i 's|^members = \["tango-api", "tango-core", "tango-harvest", "templates/project"\]$|members = ["tango-api", "tango-core", "tango-harvest"]\nexclude = ["templates/project"]|' Cargo.toml
+          for crate in tango-api tango-core; do
+            sed -i "s|{ path = \"../../$crate\" }|{ git = \"file://$export_dir\", tag = \"v0.1.0\" }|" templates/project/Cargo.toml
+          done
+
+          git init -q
+          git add -A
+          git -c user.name=ci -c user.email=ci@example.invalid commit -qm export
+          git tag v0.1.0
       - name: Build the template as a standalone crate
         working-directory: ${{ runner.temp }}/standalone/templates/project
         run: cargo check --all-targets

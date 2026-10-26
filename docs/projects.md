@@ -23,9 +23,10 @@ project-3/
 A working version of exactly this is
 [`templates/project/`](../templates/project/) in this repository: copy it,
 rename the package, and fill in the `.env`. It is a workspace member so `cargo
-check --workspace` compiles it, and CI additionally copies it out and builds it
-with no workspace around it, so it cannot rot without failing a build. The rest
-of this document is the reasoning behind what is in it.
+check --workspace` compiles it, and CI additionally builds it as a package of
+its own, with its path dependencies rewritten to the tag dependencies a copy
+would use, so it cannot rot without failing a build. The rest of this document
+is the reasoning behind what is in it.
 
 The binaries are installed once, from this repository or a release:
 
