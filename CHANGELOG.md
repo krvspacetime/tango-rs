@@ -5,6 +5,32 @@ tag. The contract that makes an upgrade safe is in
 [docs/projects.md](docs/projects.md); the SQL surface and its version are in
 [docs/rpc.md](docs/rpc.md).
 
+## v0.1.2 - 2026-10-27
+
+Packaging only. No API, SQL, or template change; a project that moved to
+`v0.1.1` has nothing to do here.
+
+**Added.** `repository`, `homepage`, and a `readme` on every published crate, so
+the crates.io pages link back to this repository and show a README instead of an
+empty page. `[workspace.dependencies]` now holds the two internal dependencies
+(`tango-core`, `tango-harvest`) at their path and version; members say
+`tango-core.workspace = true` and take both from one line.
+
+**Changed.** The release checklist in `docs/projects.md` said a version bump is
+"one edit". That is true for a patch bump and not for a minor or major one: the
+two versions in `[workspace.dependencies]` are `^`-ranges, so they accept
+`0.1.x` but not `0.2.0`, and a stale one fails the build rather than the publish.
+The checklist now says which edits a release needs.
+
+**Migrations.** None added. The 25 in `tango-core/migrations.lock` (`0001`-`0025`)
+are unchanged.
+
+**Contract version.** `tango_contract_version()` still reports `1.0.0`.
+
+**Breaking changes.** None.
+
+**License.** MIT OR Apache-2.0.
+
 ## v0.1.1 - 2026-10-27
 
 Found by building a downstream project against `v0.1.0` and running it: a server

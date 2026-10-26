@@ -3,13 +3,16 @@ name = "tango-harvest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
 description = "YouTube harvesting pipelines over the tango-core schema"
 
 [dependencies]
 # The schema, entities, migrations and search contract. The dependency is
 # one-way on purpose: this crate is the harvester, and `tango-core` must not
 # know it exists.
-tango-core = { path = "../tango-core", version = "0.1.1" }
+tango-core.workspace = true
 anyhow = "1"
 chrono = { version = "0.4.45", features = ["serde"] }
 reqwest = { version = "0.12", features = ["json"] }

@@ -3,6 +3,12 @@ name = "tango-api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Not inherited: this crate has a README of its own, and a crate-level page is
+# more useful than the repository one. Inheriting would point at the root README
+# and collide with the file already here, which cargo warns about.
+readme = "README.md"
 description = "Read-only HTTP API over the database tango-rs writes"
 
 [dependencies]
@@ -11,7 +17,7 @@ description = "Read-only HTTP API over the database tango-rs writes"
 # a query means. These were duplicated here, which meant a change to a search
 # signature had to be made in both crates at once and a disagreement between
 # them would be silent - both answers look like plausible results.
-tango-core = { path = "../tango-core", version = "0.1.1" }
+tango-core.workspace = true
 anyhow = "1"
 axum = "0.8.9"
 chrono = { version = "0.4.45", features = ["serde"] }

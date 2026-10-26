@@ -314,9 +314,17 @@ schema support exists.
 
 The release checklist is short, and one item is not optional:
 
-1. Bump `version` in `[workspace.package]` - one edit covers every crate - and
-   add the entry to `CHANGELOG.md`. The template under `templates/` keeps its
-   own literal version and is not part of a release.
+1. Bump `version` in `[workspace.package]` and add the entry to `CHANGELOG.md`.
+   Members write `version.workspace = true`, so that one line renames them all. A
+   **minor or major** bump also needs the two versions in
+   `[workspace.dependencies]` (`tango-core`, `tango-harvest`) moved with it: a
+   member's `tango-core.workspace = true` carries the version from there, cargo
+   requires it to match the path beside it, and `^0.1.2` accepts `0.1.3` but not
+   `0.2.0`. Forgetting it fails the build (`path dependency ... does not match
+   package version ...`) rather than the publish, which is the better direction,
+   but it is still a tag that does not build. A patch bump is the one-line edit.
+   The template under `templates/` keeps its own literal version and is not part
+   of a release.
 2. `cargo fmt --all -- --check` and `cargo test --workspace`.
 3. `scripts/lock-migrations.ps1 -Update` - **only at tag time.** Between tags,
    a new migration may still change, and that is fine; editing one that is
