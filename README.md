@@ -579,3 +579,10 @@ Beyond the status note at the top:
   read. Private or age-gated content is not reachable without a code change.
 
 `docs/todo.md` covers all of these with detail and a suggested order of work.
+
+## License
+
+MIT OR Apache-2.0, at your option. The full texts are in
+[`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE), at the
+repository root and beside each crate so a published package carries the text
+it names.
