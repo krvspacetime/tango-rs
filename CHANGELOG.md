@@ -5,6 +5,44 @@ tag. The contract that makes an upgrade safe is in
 [docs/projects.md](docs/projects.md); the SQL surface and its version are in
 [docs/rpc.md](docs/rpc.md).
 
+## v0.1.1 - 2026-10-27
+
+Found by building a downstream project against `v0.1.0` and running it: a server
+that resolves its own configuration could not hand tango the database URL it had
+resolved, and the template's migration story stopped at one table.
+
+**Added.** `tango_core::config::DbConfig::from_url` - a caller-supplied
+connection string, reading nothing from the environment. On `tango_api::Config`:
+`try_load` (the fallible form of `load`), `with_db` (the caller's database, the
+listen address from `HOST`/`PORT`), and `new` (both supplied). All three are
+additive. Without them a project had to keep its URL in the process environment
+or build its own `ConnectOptions` and re-derive the pool size and timeouts that
+`db::connect` exists to own.
+
+**Changed.** `Config::load` still panics when `DB_URL` is missing, which is
+right for a binary, but a bad `PORT` now reports the value it could not parse
+rather than a bare `expect` message. The profile-name-to-variable-name rule moved
+into one function (`profile_key`) so the CLI and the API cannot derive two
+different keys from the same word.
+
+**Template.** `templates/project/` records its migrations in its own
+`project_migrations` ledger, applying each file in one transaction with its
+ledger row, rather than re-running a single file and relying on `IF NOT EXISTS`.
+A second change is a new file plus an entry in `MIGRATIONS`. A project that
+already copied the template picks the ledger up on its next `migrate` run; the
+`CREATE TABLE IF NOT EXISTS` and the ledger check make that a no-op for tables it
+has already created.
+
+**Migrations.** None added. The 25 in `tango-core/migrations.lock` (`0001`-`0025`)
+are unchanged.
+
+**Contract version.** `tango_contract_version()` still reports `1.0.0`; no SQL
+changed.
+
+**Breaking changes.** None. `Config::load` keeps its signature.
+
+**License.** MIT OR Apache-2.0.
+
 ## v0.1.0 - 2026-10-26
 
 First release.

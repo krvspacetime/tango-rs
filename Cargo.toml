@@ -36,7 +36,7 @@ members = ["tango-api", "tango-core", "tango-harvest", "templates/project"]
 # and `LICENSE-MIT` / `LICENSE-APACHE` sit next to each crate as well as at the
 # root, because cargo packages a crate from its own directory and would otherwise
 # ship an SPDX identifier without the text.
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -50,8 +50,8 @@ description = "Harvest YouTube metadata into PostgreSQL, and search it"
 # The version is what a published crate resolves against; the path is what this
 # checkout uses. cargo requires both for a path dependency that is also
 # publishable.
-tango-core = { path = "tango-core", version = "0.1.0" }
-tango-harvest = { path = "tango-harvest", version = "0.1.0" }
+tango-core = { path = "tango-core", version = "0.1.1" }
+tango-harvest = { path = "tango-harvest", version = "0.1.1" }
 anyhow = "1"
 argh = "0.1.19"
 serde_json = "1"
