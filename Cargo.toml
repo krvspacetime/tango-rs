@@ -43,7 +43,7 @@ members = ["tango-api", "tango-core", "tango-harvest", "templates/project"]
 # here points every crate that has no README of its own at this one, so the text
 # cannot drift; `tango-api` keeps the crate-level README it already had and names
 # it directly.
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/krvspacetime/tango-rs"
@@ -58,8 +58,8 @@ readme = "README.md"
 # stale one fails the *build* rather than the publish, and why a minor or major
 # release cannot be a one-line edit even with inheritance: `^0.1.2` accepts
 # 0.1.3 but not 0.2.0. See the release checklist in docs/projects.md.
-tango-core = { path = "tango-core", version = "0.1.2" }
-tango-harvest = { path = "tango-harvest", version = "0.1.2" }
+tango-core = { path = "tango-core", version = "0.1.3" }
+tango-harvest = { path = "tango-harvest", version = "0.1.3" }
 
 [package]
 name = "tango-rs"

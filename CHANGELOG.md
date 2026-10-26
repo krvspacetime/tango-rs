@@ -5,6 +5,34 @@ tag. The contract that makes an upgrade safe is in
 [docs/projects.md](docs/projects.md); the SQL surface and its version are in
 [docs/rpc.md](docs/rpc.md).
 
+## v0.1.3 - 2026-10-27
+
+Releases only. No API, SQL, or template change.
+
+`v0.1.2` was tagged and pushed before the workflow below existed, so its tag
+produces no binaries. This one does. A project on any earlier tag has nothing to
+do here.
+
+**Releases.** A `v*` tag now builds `tango-rs.exe` and `tango-api.exe` on
+`windows-latest` and attaches them, with the README and both licence files, to a
+GitHub Release whose notes are the annotated tag message
+(`.github/workflows/release.yml`). Nothing about the crates or the schema: this
+is the answer to "how does someone without a Rust toolchain run this". Linux and
+macOS are not built yet. A tag pushed before the workflow existed can be
+backfilled by running the `Release` workflow from `main` with the tag as input.
+
+**Docs.** The README points at the releases page beside the `cargo build`
+instructions, and `docs/projects.md` says what pushing a tag now produces.
+
+**Migrations.** None added. The 25 in `tango-core/migrations.lock` (`0001`-`0025`)
+are unchanged.
+
+**Contract version.** `tango_contract_version()` still reports `1.0.0`.
+
+**Breaking changes.** None.
+
+**License.** MIT OR Apache-2.0.
+
 ## v0.1.2 - 2026-10-27
 
 Packaging only. No API, SQL, or template change; a project that moved to
@@ -21,13 +49,6 @@ empty page. `[workspace.dependencies]` now holds the two internal dependencies
 two versions in `[workspace.dependencies]` are `^`-ranges, so they accept
 `0.1.x` but not `0.2.0`, and a stale one fails the build rather than the publish.
 The checklist now says which edits a release needs.
-
-**Releases.** A `v*` tag now builds `tango-rs.exe` and `tango-api.exe` on
-`windows-latest` and attaches them, with the README and both licence files, to a
-GitHub Release whose notes are the annotated tag message
-(`.github/workflows/release.yml`). Nothing about the crates or the schema: this
-is the answer to "how does someone without a Rust toolchain run this". Linux and
-macOS are not built yet.
 
 **Migrations.** None added. The 25 in `tango-core/migrations.lock` (`0001`-`0025`)
 are unchanged.
