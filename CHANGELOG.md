@@ -22,6 +22,13 @@ two versions in `[workspace.dependencies]` are `^`-ranges, so they accept
 `0.1.x` but not `0.2.0`, and a stale one fails the build rather than the publish.
 The checklist now says which edits a release needs.
 
+**Releases.** A `v*` tag now builds `tango-rs.exe` and `tango-api.exe` on
+`windows-latest` and attaches them, with the README and both licence files, to a
+GitHub Release whose notes are the annotated tag message
+(`.github/workflows/release.yml`). Nothing about the crates or the schema: this
+is the answer to "how does someone without a Rust toolchain run this". Linux and
+macOS are not built yet.
+
 **Migrations.** None added. The 25 in `tango-core/migrations.lock` (`0001`-`0025`)
 are unchanged.
 

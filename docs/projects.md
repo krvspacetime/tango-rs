@@ -332,7 +332,13 @@ The release checklist is short, and one item is not optional:
 4. Bump the contract version if the SQL surface changed (see rpc.md).
 5. Tag `v<version>` with an annotated message: migrations added, contract
    version, breaking changes. `CHANGELOG.md` is the long form a project reads
-   before moving its tag.
+   before moving its tag. Pushing the tag runs
+   `.github/workflows/release.yml`, which builds the Windows binaries from that
+   commit and attaches them to a GitHub Release whose notes are this message -
+   which is why the tag must be annotated, not just created.
+   Before that: `git push` the branch first, so the tag points at a commit
+   `main` also has. A tag on an unpushed commit still builds - the workflow
+   checks out the tag - but the release would describe code nobody can read yet.
 
 The lock exists because the failure it prevents is silent and delayed: a
 database that applied a migration never reads it again, so an edit is invisible
@@ -348,8 +354,15 @@ first caller to hit the old function gets the old behaviour.
 
 - **No published crates.** `v0.1.0` is a tag on this repository, so a project
   can depend on it by git tag today. Publishing to crates.io is possible - the
-  license is decided and the per-crate license files are in place - but nothing
-  has been published, and a project does not need it: a tag is enough.
+  license is decided, the per-crate license files are in place, and `cargo
+  package` produces a complete archive for every crate - but nothing has been
+  published, and a project does not need it: a tag is enough.
+- **Windows binaries only.** A `v*` tag builds `tango-rs.exe` and `tango-api.exe`
+  on `windows-latest` and attaches them, with the README and both licence files,
+  to a GitHub Release whose notes are the annotated tag message
+  (`.github/workflows/release.yml`). Linux and macOS builds are not there yet.
+  Tags pushed before that workflow existed have no release; run the `Release`
+  workflow by hand from `main` with the tag as input to backfill one.
 
 Scaffolding is no longer on this list. [`templates/project/`](../templates/project/)
 is the answer to "how do I start a project": a tested template, copied rather

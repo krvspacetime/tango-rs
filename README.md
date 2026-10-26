@@ -199,6 +199,10 @@ cargo build
 cargo run -- --help
 ```
 
+Or download the archive from the [releases
+page](https://github.com/krvspacetime/tango-rs/releases): `tango-rs.exe` and
+`tango-api.exe` built from the tag, with no toolchain needed. Windows for now.
+
 ### 7. Verify
 
 ```powershell
@@ -535,7 +539,7 @@ Two caveats on data fidelity, both current behaviour rather than misconfiguratio
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # 242 tests, all offline
+cargo test       # 247 tests, all offline
 ```
 
 The tests are all offline and need neither a database nor a network: they cover

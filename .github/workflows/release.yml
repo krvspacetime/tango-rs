@@ -1,0 +1,108 @@
+name: Release
+
+# The tag is the release. Pushing `v*` builds the two Windows binaries, zips
+# them with the README and the licences, and attaches the archive to a GitHub
+# Release whose notes are the annotated tag message - the same text
+# `CHANGELOG.md` and the tag itself carry, so the release page cannot drift from
+# them. An annotated tag is therefore required, not just a tag.
+#
+# `workflow_dispatch` is for tags that were pushed before this file existed:
+# run it from `main`, type the tag, and it builds that tag's tree and attaches
+# the same archive. The manual run cannot start from the tag itself, because a
+# workflow only exists at the ref that contains it - which is exactly why the
+# older tags need this door.
+#
+# Windows only for now. A Linux build is one more `runs-on` and one more
+# archive; it belongs here when something other than this machine runs it.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing tag to build and release, e.g. v0.1.1
+        required: true
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+# One release per tag. A re-run replaces the asset instead of racing an earlier
+# attempt; `cancel-in-progress` stays off so a slow build is not killed part way
+# through an upload.
+concurrency:
+  group: release-${{ github.ref_name }}${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  binaries:
+    name: binaries (windows)
+    runs-on: windows-latest
+    permissions:
+      # To create the release and upload the asset. The rest of the job only
+      # reads.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A tag push checks out the tag. A manual run checks out the tag that
+          # was typed, so the binaries match the version in the release rather
+          # than whatever `main` happens to be.
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          # Every tag, so "is this the newest release" can be answered below.
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve the tag
+        shell: pwsh
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:EVENT -eq 'workflow_dispatch') { $env:INPUT_TAG.Trim() } else { $env:REF_NAME }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "'$tag' is not a release tag (v<major>.<minor>.<patch>)."
+          }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          "ARCHIVE=tango-rs-$tag-windows-x86_64.zip" >> $env:GITHUB_ENV
+          Write-Host "Releasing $tag"
+
+      - name: Build the release binaries
+        shell: pwsh
+        run: cargo build --release --locked --package tango-rs --package tango-api
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $staging = Join-Path $env:RUNNER_TEMP 'staging'
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          Copy-Item target/release/tango-rs.exe, target/release/tango-api.exe $staging
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE $staging
+          Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $env:ARCHIVE
+          Get-Item $env:ARCHIVE | Select-Object Name, @{n = 'MiB'; e = { [math]::Round($_.Length / 1MB, 1) } }
+
+      - name: Attach the archive to the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:RELEASE_TAG
+
+          # Only the newest tag becomes "latest". Without this, backfilling
+          # v0.1.0 by hand would make `releases/latest` point at it.
+          $newest = (git tag --list 'v*' --sort=-v:refname | Select-Object -First 1)
+          $latest = if ($newest -eq $tag) { '--latest' } else { '--latest=false' }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; replacing $env:ARCHIVE"
+            gh release upload $tag $env:ARCHIVE --clobber
+            exit $LASTEXITCODE
+          }
+
+          gh release create $tag --title $tag --verify-tag --notes-from-tag $latest $env:ARCHIVE
