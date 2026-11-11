@@ -1,0 +1,123 @@
+name: Release
+
+# Binary releases, triggered by pushing a version tag:
+#
+#   git tag v0.1.3
+#   git push origin v0.1.3
+#
+# Builds the two stock binaries (tango-rs and tango-api) for every supported
+# target, checksums the archives, and attaches them to the GitHub Release for
+# the tag. The tag must match [workspace.package] version or the job fails
+# before anything is built.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: verify tag matches version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches [workspace.package] version
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          # `version = "..."` at line start appears exactly once in the root
+          # Cargo.toml: [workspace.package]. Everything else is
+          # `name = { ... version = "..." }`, which does not match.
+          manifest_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$manifest_version" ]; then
+            echo "::error::could not read workspace version from Cargo.toml"
+            exit 1
+          fi
+          echo "tag=$GITHUB_REF_NAME workspace=$manifest_version"
+          if [ "$tag_version" != "$manifest_version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match workspace version $manifest_version (expected v$manifest_version)"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test workspace
+        run: cargo test --workspace --locked
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: .exe, archive: zip }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: "",     archive: tar.gz }
+          - { os: macos-latest,  target: aarch64-apple-darwin,    ext: "",     archive: tar.gz }
+          - { os: macos-13,      target: x86_64-apple-darwin,     ext: "",     archive: tar.gz }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release --locked -p tango-rs -p tango-api --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          name="tango-rs-${tag}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/tango-rs${{ matrix.ext }}" "dist/$name/"
+          cp "target/${{ matrix.target }}/release/tango-api${{ matrix.ext }}" "dist/$name/"
+          cp LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          cd dist
+          # bsdtar (Windows) and GNU tar both read -a; it picks zip from the
+          # .zip suffix and gzip from .tar.gz.
+          tar -a -cf "${name}.${{ matrix.archive }}" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tango-rs-${{ matrix.target }}
+          path: dist/*.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tango-rs-*
+          path: artifacts
+      - name: Collect archives and checksum them
+        run: |
+          set -euo pipefail
+          mkdir release
+          find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' \) -exec cp {} release/ \;
+          cd release
+          sha256sum *.zip *.tar.gz > SHA256SUMS
+          ls -l
+      - name: Create or update the release
+        run: |
+          set -euo pipefail
+          cd release
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber ./*
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes \
+              --verify-tag \
+              ./*
+          fi
