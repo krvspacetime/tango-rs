@@ -30,6 +30,16 @@ pub struct Model {
     /// playlistItems page token an interrupted v3 harvest should resume from.
     /// NULL means there is nothing outstanding.
     pub harvest_page_token: Option<String>,
+    /// Product-surface gate: whether the channel is surfaced in the product.
+    /// `draft` (default) means harvested but unpublished; `published` means
+    /// visible through the product's public endpoints.
+    #[sea_orm(column_type = "Text")]
+    pub status: String,
+    /// Whether channel membership is open for joining.
+    pub membership_open: bool,
+    /// External links shown on the channel page (`[{type, href, label?}]`).
+    #[sea_orm(column_type = "JsonBinary", nullable)]
+    pub links: Option<serde_json::Value>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

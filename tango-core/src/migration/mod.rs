@@ -53,6 +53,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_0023_discussion_density::Migration),
             Box::new(m20260101_0024_contract_version::Migration),
             Box::new(m20260101_0025_drop_stray_search_transcripts_old::Migration),
+            Box::new(m20260101_0026_channels_product_columns::Migration),
         ]
     }
 }
@@ -113,3 +114,4 @@ pub mod m20260101_0022_transcript_search_relevance;
 pub mod m20260101_0023_discussion_density;
 pub mod m20260101_0024_contract_version;
 pub mod m20260101_0025_drop_stray_search_transcripts_old;
+pub mod m20260101_0026_channels_product_columns;
