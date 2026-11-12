@@ -80,9 +80,15 @@ jobs:
           cp "target/${{ matrix.target }}/release/tango-api${{ matrix.ext }}" "dist/$name/"
           cp LICENSE-MIT LICENSE-APACHE "dist/$name/"
           cd dist
-          # bsdtar (Windows) and GNU tar both read -a; it picks zip from the
-          # .zip suffix and gzip from .tar.gz.
-          tar -a -cf "${name}.${{ matrix.archive }}" "$name"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            # GNU tar has no zip writer; on the Windows runner `tar -a` with a
+            # .zip suffix silently produces an uncompressed tar named .zip.
+            # Compress-Archive produces a real zip.
+            pwsh -NoProfile -Command "Compress-Archive -LiteralPath '$PWD/$name' -DestinationPath '$PWD/$name.zip' -Force"
+          else
+            # -a picks gzip for .tar.gz on both bsdtar and GNU tar, but say it out loud.
+            tar -czf "${name}.tar.gz" "$name"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: tango-rs-${{ matrix.target }}
