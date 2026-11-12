@@ -5,6 +5,28 @@ tag. The contract that makes an upgrade safe is in
 [docs/projects.md](docs/projects.md); the SQL surface and its version are in
 [docs/rpc.md](docs/rpc.md).
 
+## v0.2.0 - 2026-11-12
+
+**Added.** `public.channels` gains three product-surface columns: `status`
+(`draft`/`published`, default `draft`, with `channels_status_check`), `membership_open`
+(boolean, default false), and `links` (jsonb, default `[]`, with
+`channels_links_is_array` enforcing that it is an array), plus `channels_status_idx`.
+They exist so a product embedding tango - reaactmucho - can gate which harvested
+channels are surfaced to its users on the same row the harvester writes, instead of
+maintaining a parallel side table. The sea-orm `channels` entity gains the matching
+fields. `tango-api` selects its columns explicitly, so HTTP responses are unchanged.
+
+**Migrations.** `0026_channels_product_columns` added. The 26 now in
+`tango-core/migrations.lock` (`0001`-`0026`) are unchanged from their release hashes.
+
+**Contract version.** `tango_contract_version()` still reports `1.0.0` - the SQL
+surface is additive-only.
+
+**Breaking changes.** None. Existing databases apply `tango-rs migrate` and get
+the new columns with defaults; nothing is renamed or removed.
+
+**License.** MIT OR Apache-2.0.
+
 ## v0.1.2 - 2026-10-27
 
 Packaging only. No API, SQL, or template change; a project that moved to
