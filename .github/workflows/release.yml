@@ -1,121 +1,132 @@
 name: Release
 
-# The tag is the release. Pushing `v*` builds the two Windows binaries, zips
-# them with the README and the licences, and attaches the archive to a GitHub
-# Release whose notes are the annotated tag message - the same text
-# `CHANGELOG.md` and the tag itself carry, so the release page cannot drift from
-# them. An annotated tag is therefore required, not just a tag.
+# Binary releases, triggered by pushing a version tag:
 #
-# `workflow_dispatch` is for tags that were pushed before this file existed:
-# run it from `main`, type the tag, and it builds that tag's tree and attaches
-# the same archive. The manual run cannot start from the tag itself, because a
-# workflow only exists at the ref that contains it - which is exactly why the
-# older tags need this door.
+#   git tag v0.1.3
+#   git push origin v0.1.3
 #
-# Windows only for now. A Linux build is one more `runs-on` and one more
-# archive; it belongs here when something other than this machine runs it.
+# Builds the two stock binaries (tango-rs and tango-api) for every supported
+# target, checksums the archives, and attaches them to the GitHub Release for
+# the tag. The tag must match [workspace.package] version or the job fails
+# before anything is built.
 
 on:
   push:
     tags:
-      - "v*"
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: An existing tag to build and release, e.g. v0.1.1
-        required: true
-        type: string
+      - "v*.*.*"
+
+permissions:
+  contents: write
 
 env:
   CARGO_TERM_COLOR: always
 
-# One release per tag. A re-run replaces the asset instead of racing an earlier
-# attempt; `cancel-in-progress` stays off so a slow build is not killed part way
-# through an upload.
-concurrency:
-  group: release-${{ github.ref_name }}${{ inputs.tag }}
-  cancel-in-progress: false
-
 jobs:
-  binaries:
-    name: binaries (windows)
-    runs-on: windows-latest
-    permissions:
-      # To create the release and upload the asset. The rest of the job only
-      # reads.
-      contents: write
+  verify:
+    name: verify tag matches version
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          # A tag push checks out the tag. A manual run checks out the tag that
-          # was typed, so the binaries match the version in the release rather
-          # than whatever `main` happens to be.
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
-          # Every tag, so "is this the newest release" can be answered below.
-          # `fetch-depth: 0` is documented to bring tags with it, but the
-          # `--latest` decision is worth being explicit about: if the tag list
-          # came back empty, a backfill of v0.1.0 would be promoted to
-          # `releases/latest`.
-          fetch-depth: 0
-          fetch-tags: true
-
+      - name: Tag matches [workspace.package] version
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          # `version = "..."` at line start appears exactly once in the root
+          # Cargo.toml: [workspace.package]. Everything else is
+          # `name = { ... version = "..." }`, which does not match.
+          manifest_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$manifest_version" ]; then
+            echo "::error::could not read workspace version from Cargo.toml"
+            exit 1
+          fi
+          echo "tag=$GITHUB_REF_NAME workspace=$manifest_version"
+          if [ "$tag_version" != "$manifest_version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match workspace version $manifest_version (expected v$manifest_version)"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Test workspace
+        run: cargo test --workspace --locked
 
-      - name: Resolve the tag
-        shell: pwsh
-        env:
-          EVENT: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          $tag = if ($env:EVENT -eq 'workflow_dispatch') { $env:INPUT_TAG.Trim() } else { $env:REF_NAME }
-          if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            throw "'$tag' is not a release tag (v<major>.<minor>.<patch>)."
-          }
-          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
-          "ARCHIVE=tango-rs-$tag-windows-x86_64.zip" >> $env:GITHUB_ENV
-          Write-Host "Releasing $tag"
-
-      - name: Build the release binaries
-        shell: pwsh
-        run: cargo build --release --locked --package tango-rs --package tango-api
-
+  build:
+    name: build ${{ matrix.target }}
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: .exe, archive: zip }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: "",     archive: tar.gz }
+          - { os: macos-latest,  target: aarch64-apple-darwin,    ext: "",     archive: tar.gz }
+          - { os: macos-15-intel, target: x86_64-apple-darwin,     ext: "",     archive: tar.gz }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release --locked -p tango-rs -p tango-api --target ${{ matrix.target }}
       - name: Package
-        shell: pwsh
+        shell: bash
         run: |
-          $staging = Join-Path $env:RUNNER_TEMP 'staging'
-          New-Item -ItemType Directory -Path $staging -Force | Out-Null
-          Copy-Item target/release/tango-rs.exe, target/release/tango-api.exe $staging
-          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE $staging
-          Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $env:ARCHIVE
-          Get-Item $env:ARCHIVE | Select-Object Name, @{n = 'MiB'; e = { [math]::Round($_.Length / 1MB, 1) } }
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          name="tango-rs-${tag}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/tango-rs${{ matrix.ext }}" "dist/$name/"
+          cp "target/${{ matrix.target }}/release/tango-api${{ matrix.ext }}" "dist/$name/"
+          cp LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          cd dist
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            # GNU tar has no zip writer; on the Windows runner `tar -a` with a
+            # .zip suffix silently produces an uncompressed tar named .zip.
+            # Compress-Archive produces a real zip.
+            pwsh -NoProfile -Command "Compress-Archive -LiteralPath '$PWD/$name' -DestinationPath '$PWD/$name.zip' -Force"
+          else
+            # -a picks gzip for .tar.gz on both bsdtar and GNU tar, but say it out loud.
+            tar -czf "${name}.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tango-rs-${{ matrix.target }}
+          path: dist/*.${{ matrix.archive }}
+          if-no-files-found: error
 
-      - name: Attach the archive to the release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # No checkout step in this job, so gh has no git remote to infer the
+      # repository from. Name it explicitly instead.
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tango-rs-*
+          path: artifacts
+      - name: Collect archives and checksum them
         run: |
-          $tag = $env:RELEASE_TAG
-
-          # Only the newest tag becomes "latest". Without this, backfilling
-          # v0.1.0 by hand would make `releases/latest` point at it.
-          $newest = (git tag --list 'v*' --sort=-v:refname | Select-Object -First 1)
-          if (-not $newest) {
-            # Should not happen with `fetch-tags: true`. Refusing to guess is
-            # safe here: an unmarked release can be fixed with `gh release edit
-            # --latest`, a wrongly promoted one is noticed much later.
-            Write-Warning "no v* tags in this clone; $tag will not be marked latest"
-            $latest = '--latest=false'
-          }
-          elseif ($newest -eq $tag) { $latest = '--latest' }
-          else { $latest = '--latest=false' }
-
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag already exists; replacing $env:ARCHIVE"
-            gh release upload $tag $env:ARCHIVE --clobber
-            exit $LASTEXITCODE
-          }
-
-          gh release create $tag --title $tag --verify-tag --notes-from-tag $latest $env:ARCHIVE
+          set -euo pipefail
+          mkdir release
+          find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' \) -exec cp {} release/ \;
+          cd release
+          sha256sum *.zip *.tar.gz > SHA256SUMS
+          ls -l
+      - name: Create or update the release
+        run: |
+          set -euo pipefail
+          cd release
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber ./*
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes \
+              --verify-tag \
+              ./*
+          fi

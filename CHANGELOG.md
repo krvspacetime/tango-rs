@@ -5,6 +5,51 @@ tag. The contract that makes an upgrade safe is in
 [docs/projects.md](docs/projects.md); the SQL surface and its version are in
 [docs/rpc.md](docs/rpc.md).
 
+## v0.2.1 - 2026-11-12
+
+Packaging only. Nothing about the API, the SQL surface, or the harvester
+changed; a project that moved to `v0.2.0` has nothing to do here. It exists
+because `v0.2.0`'s release workflow never completed and the tag was published
+without binaries.
+
+**Changed.** The release workflow built `x86_64-apple-darwin` on `macos-13`,
+a runner label GitHub has retired, so the job queued forever and the release
+job never ran. It now builds on `macos-15-intel`, the label that replaced it
+(available until August 2027; the Intel architecture retires with macOS 15).
+The `v0.2.0` release on GitHub has no assets; use this tag instead.
+
+**Migrations.** None added. The 26 in `tango-core/migrations.lock` (`0001`-`0026`)
+are unchanged from their release hashes.
+
+**Contract version.** `tango_contract_version()` still reports `1.0.0` - the
+SQL surface is unchanged.
+
+**Breaking changes.** None.
+
+**License.** MIT OR Apache-2.0.
+
+## v0.2.0 - 2026-11-12
+
+**Added.** `public.channels` gains three product-surface columns: `status`
+(`draft`/`published`, default `draft`, with `channels_status_check`), `membership_open`
+(boolean, default false), and `links` (jsonb, default `[]`, with
+`channels_links_is_array` enforcing that it is an array), plus `channels_status_idx`.
+They exist so a product embedding tango - reaactmucho - can gate which harvested
+channels are surfaced to its users on the same row the harvester writes, instead of
+maintaining a parallel side table. The sea-orm `channels` entity gains the matching
+fields. `tango-api` selects its columns explicitly, so HTTP responses are unchanged.
+
+**Migrations.** `0026_channels_product_columns` added. The 26 now in
+`tango-core/migrations.lock` (`0001`-`0026`) are unchanged from their release hashes.
+
+**Contract version.** `tango_contract_version()` still reports `1.0.0` - the SQL
+surface is additive-only.
+
+**Breaking changes.** None. Existing databases apply `tango-rs migrate` and get
+the new columns with defaults; nothing is renamed or removed.
+
+**License.** MIT OR Apache-2.0.
+
 ## v0.1.3 - 2026-10-27
 
 Releases only. No API, SQL, or template change.
