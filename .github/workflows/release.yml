@@ -107,10 +107,17 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # No checkout step in this job, so gh has no git remote to infer the
-      # repository from. Name it explicitly instead.
+      # Named explicitly. The checkout below also lets gh infer it, but the
+      # repo is not something to be implicit about in a publish job.
       GH_REPO: ${{ github.repository }}
     steps:
+      # The job has to be a git repository: `gh release create` runs git to
+      # resolve the tag and (with --notes-from-tag) to read its message.
+      # Without this it fails with "not a git repository". Full history and
+      # tags so the annotated tag is present.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: tango-rs-*
@@ -130,9 +137,11 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" --clobber ./*
           else
+            # Notes are the annotated tag message, the same text the CHANGELOG
+            # and the tag carry, so the release page cannot drift from them.
             gh release create "$GITHUB_REF_NAME" \
               --title "$GITHUB_REF_NAME" \
-              --generate-notes \
+              --notes-from-tag \
               --verify-tag \
               ./*
           fi
