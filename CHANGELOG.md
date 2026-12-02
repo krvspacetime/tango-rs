@@ -5,6 +5,27 @@ tag. The contract that makes an upgrade safe is in
 [docs/projects.md](docs/projects.md); the SQL surface and its version are in
 [docs/rpc.md](docs/rpc.md).
 
+## v0.2.2 - 2026-12-02
+
+**Added.** `tango-rs chapters` fetches chapter lists via yt-dlp and stores them in
+`public.video_chapters`. A yt-dlp `video`, `playlist`, or `channel` harvest can
+also store chapters when `--with-chapters` is passed; the payload already carries
+them, so it costs no extra request, and it is off by default. The command
+backfills v3-harvested and older videos. Selection is a whole channel, a list of
+ids or URLs (`--id` repeated, or `--from-file` as JSON or a plain list), or a
+single video. The read API gains `GET /videos/{id}/chapters`, a `has_chapters`
+filter on `GET /videos`, and `chapter_count` / `pending_chapter_count` on channel
+stats.
+
+**Migrations.** `0027_video_chapters` adds `video_chapters` and
+`videos.chapters_status`. Additive only; released migrations stay frozen.
+
+**Contract version.** `tango_contract_version()` is unchanged - no SQL function
+changed, so the bump rule in `docs/rpc.md` is not triggered.
+
+**Breaking changes.** None. `TranscriptFilter` is now an alias for the shared
+`VideoScope`; the old name still compiles.
+
 ## v0.2.1 - 2026-11-12
 
 Packaging only. Nothing about the API, the SQL surface, or the harvester
