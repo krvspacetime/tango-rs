@@ -5,12 +5,15 @@ use sea_orm::{
 use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::models::youtube::{ChannelAbout, PlaylistDetail, SubtitleAvailability, VideoRecord};
+use crate::models::youtube::{
+    ChannelAbout, Chapter, PlaylistDetail, SubtitleAvailability, VideoRecord,
+};
 use crate::models::youtube_v3::{ChannelDetails, PlaylistMemberRow, PlaylistRow, VideoRow};
 use crate::status::StatusReport;
 use crate::transcript::ParsedCue;
-use crate::transcript_filter::TranscriptFilter;
+use crate::transcript_filter::VideoScope;
 use tango_core::entities::channel;
+use tango_core::entities::chapter;
 use tango_core::entities::playlist;
 use tango_core::entities::playlist_video;
 use tango_core::entities::transcript;
@@ -186,6 +189,30 @@ impl DbService {
             .all(&self.db_conn)
             .await?;
         Ok(rows.into_iter().collect())
+    }
+
+    /// Which of `ids` are not in the database.
+    ///
+    /// Used before a chapter run so an explicitly named video that was never
+    /// harvested is reported as such, rather than silently matching nothing and
+    /// looking like a video with no chapters. Ordered as the caller passed them.
+    pub async fn missing_video_ids(&self, ids: &[String]) -> anyhow::Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = video::Entity::find()
+            .select_only()
+            .column(video::Column::Id)
+            .filter(video::Column::Id.is_in(ids.iter().cloned()))
+            .into_tuple::<String>()
+            .all(&self.db_conn)
+            .await?;
+        let found: HashSet<String> = rows.into_iter().collect();
+        Ok(ids
+            .iter()
+            .filter(|id| !found.contains(*id))
+            .cloned()
+            .collect())
     }
 
     /// The page token an interrupted harvest should resume from, if any.
@@ -636,6 +663,7 @@ impl DbService {
                 created_at: Set(now),
                 updated_at: Set(now),
                 transcript_status: Set("pending".to_string()),
+                chapters_status: Set("pending".to_string()),
             };
 
             video::Entity::insert(model)
@@ -816,7 +844,7 @@ impl DbService {
     /// call.
     pub async fn transcript_targets(
         &self,
-        filter: &TranscriptFilter,
+        filter: &VideoScope,
         limit: u64,
         skip_existing: bool,
     ) -> anyhow::Result<Vec<TranscriptTarget>> {
@@ -994,6 +1022,146 @@ impl DbService {
             .await?;
         Ok(())
     }
+
+    // -----------------------------------------------------------------------
+    // Chapters
+    // -----------------------------------------------------------------------
+
+    /// Videos worth a chapter fetch, newest first.
+    ///
+    /// Deliberately not filtered the way `transcript_targets` is. There is no
+    /// cheap "this video has no chapters" signal to skip on - the Data API does
+    /// not carry one and yt-dlp only says so in the payload the fetch would
+    /// spend a call to get - so every matching video is a target. What saves a
+    /// call is `skip_existing`, which trusts `chapters_status` from a previous
+    /// run (or from the yt-dlp harvest, which fills chapters for free).
+    pub async fn chapter_targets(
+        &self,
+        scope: &VideoScope,
+        limit: u64,
+        skip_existing: bool,
+    ) -> anyhow::Result<Vec<ChapterTarget>> {
+        let skip = if skip_existing {
+            "AND v.chapters_status NOT IN ('fetched', 'no_chapters')"
+        } else {
+            ""
+        };
+        let (clause, filter_values) = scope.where_clause();
+
+        let mut values = filter_values;
+        values.push((limit as i64).into());
+        // The limit's own placeholder, not a hardcoded `$1`: the scope occupies
+        // `$1..$n` and a fixed index would collide with its first value.
+        let limit_pos = values.len();
+
+        let sql = format!(
+            "SELECT v.id \
+             FROM public.videos v \
+             JOIN public.channels c ON c.id = v.channel_id \
+             WHERE TRUE \
+               {clause} \
+               {skip} \
+             ORDER BY v.published_at DESC \
+             LIMIT ${limit_pos}",
+        );
+
+        let rows = self
+            .db_conn
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                &sql,
+                values,
+            ))
+            .await
+            .map_err(|e| anyhow::anyhow!("could not list chapter targets: {e}"))?;
+
+        let mut targets = Vec::with_capacity(rows.len());
+        for row in rows {
+            targets.push(ChapterTarget {
+                id: row.try_get("", "id")?,
+            });
+        }
+        Ok(targets)
+    }
+
+    /// Replaces one video's chapters and records the outcome.
+    ///
+    /// Delete-then-insert rather than an upsert, for the same reason transcripts
+    /// work that way: a re-fetch is a replacement. YouTube can re-cut a video's
+    /// chapters, and rows from the old list that no longer exist would otherwise
+    /// linger under an index the new list reuses.
+    ///
+    /// The status is written in the same transaction as the rows, so a video is
+    /// never left claiming `fetched` with no chapters stored.
+    pub async fn save_chapters(
+        &self,
+        video_id: &str,
+        chapters: &[Chapter],
+    ) -> anyhow::Result<usize> {
+        let now = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+        let txn = self.db_conn.begin().await?;
+
+        chapter::Entity::delete_many()
+            .filter(chapter::Column::VideoId.eq(video_id))
+            .exec(&txn)
+            .await?;
+
+        if !chapters.is_empty() {
+            let rows: Vec<chapter::ActiveModel> = chapters
+                .iter()
+                .map(|chapter| chapter::ActiveModel {
+                    video_id: Set(video_id.to_string()),
+                    chapter_index: Set(chapter.index),
+                    start_ms: Set(chapter.start_ms),
+                    end_ms: Set(chapter.end_ms),
+                    title: Set(chapter.title.clone()),
+                    updated_at: Set(now),
+                })
+                .collect();
+
+            // A chapter list is small (tens, not thousands), but the batch is
+            // kept for consistency with the transcript writer and to bound a
+            // pathological payload.
+            for batch in rows.chunks(TRANSCRIPT_CUE_BATCH) {
+                chapter::Entity::insert_many(batch.to_vec())
+                    .exec(&txn)
+                    .await?;
+            }
+        }
+
+        let status = if chapters.is_empty() {
+            "no_chapters"
+        } else {
+            "fetched"
+        };
+        video::Entity::update_many()
+            .col_expr(
+                video::Column::ChaptersStatus,
+                sea_orm::sea_query::Expr::value(status),
+            )
+            .filter(video::Column::Id.eq(video_id))
+            .exec(&txn)
+            .await?;
+
+        txn.commit().await?;
+        Ok(chapters.len())
+    }
+
+    /// Records how a chapter attempt ended, without touching the rows.
+    ///
+    /// Used for a failure, where there is nothing to store but the fact that
+    /// the video was tried. Free text with no CHECK, as `transcript_status` is.
+    pub async fn set_chapters_status(&self, video_id: &str, status: &str) -> anyhow::Result<()> {
+        video::Entity::update_many()
+            .col_expr(
+                video::Column::ChaptersStatus,
+                sea_orm::sea_query::Expr::value(status),
+            )
+            .filter(video::Column::Id.eq(video_id))
+            .exec(&self.db_conn)
+            .await?;
+        Ok(())
+    }
 }
 
 /// A video queued for a transcript attempt, with whatever is already known
@@ -1003,4 +1171,10 @@ pub struct TranscriptTarget {
     /// `None` means the track list has never been fetched, which is different
     /// from "this video has no captions".
     pub availability: Option<SubtitleAvailability>,
+}
+
+/// A video queued for a chapter fetch. The id is all the pass needs: unlike a
+/// transcript there is no stored track list to resolve against first.
+pub struct ChapterTarget {
+    pub id: String,
 }

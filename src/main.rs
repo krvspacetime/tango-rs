@@ -468,6 +468,106 @@ async fn run_transcript(
     Ok(())
 }
 
+/// Fetches chapter lists for a channel's harvested videos.
+///
+/// yt-dlp only: the Data API has no chapters, so this is a direct command that
+/// never consults `--backend`, exactly as `transcript` and `categorize` are.
+/// A yt-dlp harvest already stores chapters from the payload it fetched, so
+/// this pass is for v3-harvested videos and anything harvested before the
+/// feature existed.
+async fn run_chapters(
+    config: &AppConfig,
+    cmd: cli::ChaptersCommand,
+    timeout: Option<std::time::Duration>,
+) -> anyhow::Result<()> {
+    // A channel may arrive as a URL, which the selector cannot read. Reduce it
+    // to an id or a handle first, the way `transcript` does.
+    let channel = match cmd.channel.as_deref() {
+        None => None,
+        Some(input) => {
+            let selector =
+                tango_harvest::services::youtube::v3::selector::parse_channel_selector(input)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "could not read a channel id or handle from {input:?}. Expected a \
+                             UC... id, an @handle, or a channel URL."
+                        )
+                    })?;
+            Some(match selector {
+                tango_harvest::services::youtube::v3::selector::ChannelSelector::Handle(handle) => {
+                    handle
+                }
+                tango_harvest::services::youtube::v3::selector::ChannelSelector::Id(id) => id,
+            })
+        }
+    };
+
+    // Inline ids and the file are one list: both accept a bare id or a watch
+    // URL, and the helper deduplicates in order.
+    let file = cmd.from_file.as_deref().map(std::path::Path::new);
+    let ids = tango_harvest::chapters::load_video_ids(&cmd.id, file)?;
+
+    let scope = tango_harvest::transcript_filter::VideoScope::new(
+        channel.as_deref(),
+        &ids,
+        &cmd.tab,
+        &cmd.include,
+        &cmd.exclude,
+        cmd.min_duration,
+        cmd.max_duration,
+    );
+    if scope.is_empty() {
+        eprintln!("[chapters] no filter given, so this run spans the whole database up to --limit");
+    } else {
+        eprintln!("[chapters] filter: {scope}");
+    }
+
+    let db = sea_orm::Database::connect(config.postgres_connection_string()).await?;
+    let db_service = std::sync::Arc::new(DbService::new(db));
+
+    // An explicitly named video that was never harvested would otherwise match
+    // nothing and look like a video with no chapters. Refuse first, naming the
+    // ones that are missing.
+    if !ids.is_empty() {
+        let missing = db_service.missing_video_ids(&ids).await?;
+        if !missing.is_empty() {
+            anyhow::bail!(
+                "{} video(s) are not in the database yet: {}. Harvest them first \
+                 (e.g. `tango-rs video <url>`), then re-run.",
+                missing.len(),
+                missing.join(", ")
+            );
+        }
+    }
+
+    let runner = tango_harvest::chapters::ChapterRunner::new(
+        db_service,
+        config.yt_dlp().to_path_buf(),
+        timeout,
+    );
+
+    let report = runner
+        .run(
+            &scope,
+            &tango_harvest::chapters::ChapterOptions {
+                limit: cmd.limit,
+                skip_existing: cmd.skip_existing,
+                dry_run: cmd.dry_run,
+            },
+        )
+        .await?;
+
+    // The progress lines already went to stderr; stdout carries only the data.
+    if cmd.json {
+        println!("{}", serde_json::to_string_pretty(&report.results)?);
+    }
+
+    if report.failed > 0 {
+        anyhow::bail!("{} chapter fetch(es) failed; see above", report.failed);
+    }
+    Ok(())
+}
+
 /// Reports what is in the database and what is still missing.
 ///
 /// Read-only and cheap - two aggregates. This is the question a backfill, a
@@ -542,6 +642,7 @@ async fn main() -> anyhow::Result<()> {
         }
         cli::Subcommand::Doctor(_) => return run_doctor(&config).await,
         cli::Subcommand::Transcript(cmd) => return run_transcript(&config, cmd, timeout).await,
+        cli::Subcommand::Chapters(cmd) => return run_chapters(&config, cmd, timeout).await,
         cli::Subcommand::Status(cmd) => return run_status(&config, cmd).await,
         other => Event::from(other),
     };

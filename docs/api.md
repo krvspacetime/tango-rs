@@ -13,11 +13,11 @@ curl "http://127.0.0.1:3000/search?q=spider+web"
 
 |                               |                                                                                                      |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `GET /videos`                 | `page`, `page_size`, `sort_by`, `desc`, `channel_id`, `has_transcript`                               |
+| `GET /videos`                 | `page`, `page_size`, `sort_by`, `desc`, `channel_id`, `has_transcript`, `has_chapters`                 |
 | `GET /videos/{id}`            |                                                                                                      |
 | `GET /channels`               | `page`, `page_size`, `sort_by`, `desc`                                                               |
 | `GET /channels/{id}`          | accepts a `UC…` id or an `@handle`                                                                   |
-| `GET /channels/{id}/stats`    | harvest progress: video count, transcripts stored, still pending                                     |
+| `GET /channels/{id}/stats`    | harvest progress: video count, transcripts stored, chapters stored, still pending                     |
 | `GET /playlists`              | `page`, `page_size`, `sort_by`, `desc`, `channel_id`                                                 |
 | `GET /playlists/{id}`         |                                                                                                      |
 | `GET /playlists/{id}/videos`  | in playlist order, not sortable                                                                      |
@@ -25,6 +25,7 @@ curl "http://127.0.0.1:3000/search?q=spider+web"
 | `GET /transcripts/search` | `query` or `q`, `page`, `page_size`, `video_id`, `lang`, `source`, `sort_by`, `require_all`, `exact` |
 | `GET /transcripts/search/video/{id}` | `query` or `q`, `lang`, `source` |
 | `GET /videos/{id}/transcript` | the whole deduplicated body                                                                          |
+| `GET /videos/{id}/chapters`   | stored chapter list, in playback order                                                               |
 
 ## Search
 
@@ -189,6 +190,11 @@ and publishing those hands a working credential to anyone who can read the API.
 `no_transcript` or `failed`, with no CHECK constraint. Treat an unrecognised
 value as unknown.
 
+**`chapters_status` is the same kind of free text.** Written as `pending`,
+`fetched`, `no_chapters` or `failed`. `pending` means never checked, and it is
+what a v3 harvest leaves behind: the Data API cannot see chapters at all, so a
+v3-only corpus reports every video as pending until `tango-rs chapters` runs.
+
 **`fully_harvested: false` means the video list may be partial** — the last run
 stopped before the end of the channel. `last_full_sync_at` is the raw column.
 
@@ -315,6 +321,42 @@ One known cost: where a sentence ends in the middle of a caption line, the words
 after the period cannot be moved to the next utterance without splitting inside a
 cue, which needs the per-word timestamps the parser does not keep. So an utterance
 can still open on the tail of the sentence before it.
+
+## Chapters
+
+`GET /videos/{id}/chapters` returns every stored chapter of one video, in
+playback order:
+
+```json
+{
+  "video_id": "dQw4w9WgXcQ",
+  "video_title": "Example",
+  "status": "fetched",
+  "count": 2,
+  "chapters": [
+    { "index": 0, "start_ms": 0, "end_ms": 12500, "start_seconds": 0, "title": "Intro", "url": "...&t=0s" },
+    { "index": 1, "start_ms": 12500, "end_ms": 145250, "start_seconds": 12, "title": "Setup", "url": "...&t=12s" }
+  ]
+}
+```
+
+Three answers are deliberately distinct:
+
+| Situation | Response |
+| --- | --- |
+| No such video | `404 no video with id ...` |
+| Video exists, chapters never checked (`status = pending`) | `404 no chapters stored ... run \`tango-rs chapters --id ...\`` |
+| Video exists, checked and has none (`status = no_chapters`) | `200` with `count: 0` and an empty `chapters` array |
+| Video exists, the last attempt failed (`status = failed`) | `200` with `status: "failed"` and an empty array |
+
+A `failed` attempt is a 200 rather than a 404 because the caller needs to see
+that something was tried; a 404 would look like a missing video.
+
+`GET /videos` also takes `has_chapters=true|false`, matched on the chapter rows
+rather than on the status, so `false` covers both `no_chapters` and `failed`.
+
+`start_seconds` and `url` are derived from `start_ms` on the way out; they are
+not stored, so they cannot drift from it.
 
 ## Configuration
 

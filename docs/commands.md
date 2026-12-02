@@ -20,6 +20,7 @@ see [todo.md](todo.md).
 - [migrate](#migrate)
 - [doctor](#doctor)
 - [transcript](#transcript)
+- [chapters](#chapters)
 - [What each command persists](#what-each-command-persists)
 - [Output files](#output-files)
 - [Exit codes and error reporting](#exit-codes-and-error-reporting)
@@ -106,13 +107,14 @@ would only be slower, and the operator needs to know.
 Extracts detailed metadata for a single video and upserts it.
 
 ```text
-tango-rs video <url> [--output <path>]
+tango-rs video <url> [--output <path>] [--with-chapters]
 ```
 
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `<url>` | positional | — | A watch URL or short URL. |
 | `--output` | path | none | Opt-in JSON snapshot. A bare filename lands in `./out/`. |
+| `--with-chapters` | switch | off | Also store the video's chapters. The payload already carries them; off by default. |
 
 ```powershell
 cargo run -- video "https://www.youtube.com/watch?v=VIDEO_ID" --output video.json
@@ -124,6 +126,10 @@ and upserts into `videos` (creating a `channels` stub first if needed).
 
 `--output` is **optional**. Without it the run writes nothing to disk and keeps
 nothing in memory — records go straight to the database as they are extracted.
+
+`--with-chapters` stores the chapter list from the same payload. It costs no
+extra request, but it is off by default so a metadata harvest does not write rows
+nobody asked for; `tango-rs chapters` can backfill later.
 
 ```jsonc
 [
@@ -187,7 +193,7 @@ that sorts and matches as a regional variant of `en`.
 Extracts metadata for one playlist, and optionally its member videos.
 
 ```text
-tango-rs playlist <url> [--collect-videos] [--video-limit <n>] [--output <path>]
+tango-rs playlist <url> [--collect-videos] [--video-limit <n>] [--output <path>] [--with-chapters]
 ```
 
 | Option | Type | Default | Notes |
@@ -196,6 +202,7 @@ tango-rs playlist <url> [--collect-videos] [--video-limit <n>] [--output <path>]
 | `--collect-videos` | switch | off | Without it, only the playlist row is written. |
 | `--video-limit` | integer | none | Caps member videos. Omitted, every member is harvested. |
 | `--output` | path | none | Opt-in. Contains member video records, not the playlist. |
+| `--with-chapters` | switch | off | Also store chapters for the member videos collected. |
 
 ```powershell
 # Playlist metadata only. Nothing is written to disk.
@@ -248,6 +255,7 @@ tango-rs channel <url> [--limit <n>] [--tab <tab>]... [--all-tabs]
 | `--skip-existing` | switch | off | Skip videos already in the database. For resuming an interrupted harvest. |
 | `--skip-channel-refresh` | switch | off | Skip the `/about` fetch that fills in channel metadata. |
 | `--output` | path | none | Opt-in. Per-tab files when several tabs are harvested. |
+| `--with-chapters` | switch | off | Also store chapters for the videos this run harvests. The payload already carries them. |
 
 ```powershell
 # The whole uploads tab - no --limit means no cap.
@@ -282,6 +290,7 @@ cargo run -- --backend v3 channel "@example" --limit 500
 | `--skip-existing` | off | Resume mode: skip videos already stored |
 | `--skip-channel-refresh` | off | Skip the `/about` metadata fetch |
 | `--output` | none | Opt-in. Per-tab files when several tabs are harvested. |
+| `--with-chapters` | off | Also store chapters. `ytdlp` only; `v3` warns and ignores it. |
 
 The `v3` backend accepts anything the Data API can resolve: a `UC…` id, an
 `@handle` with or without the `@`, or a full channel URL. A truncated `UC…` id is
@@ -1178,6 +1187,76 @@ The `tsv` columns use a fixed `'english'` configuration, because a generated
 column cannot take a runtime parameter. `--match-mode` is unrelated to this; the
 per-query `--lang` on `tango-rs search` cannot be honoured for transcripts.
 
+## chapters
+
+Fetches chapter lists for already-harvested videos via yt-dlp and writes them to
+`video_chapters`. The Data API has no chapters field, so this is the only way to
+cover a v3-harvested channel. A yt-dlp harvest can also store them, but only when
+`--with-chapters` is passed: the payload is already there, so it costs no extra
+request, and off is the default. Otherwise this command is how chapters get
+filled.
+
+```powershell
+cargo run -- chapters "@veritasium" --limit 100
+cargo run -- chapters --id dQw4w9WgXcQ
+cargo run -- chapters --id https://youtu.be/dQw4w9WgXcQ
+cargo run -- chapters --from-file ids.json --dry-run
+```
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `CHANNEL` | — | Optional positional: `UC...` id, `@handle`, or URL |
+| `--limit` | `5` | Videos to check, newest first. One `--dump-json` call per video |
+| `--id` | — | Repeatable. A video id or watch/youtu.be URL; `--id` alone needs no channel |
+| `--from-file` | — | JSON array, `{"video_ids": [...]}`, or newline-delimited list |
+| `--tab` | — | `videos`, `shorts`, `live`, `playlists`; only yt-dlp records a tab |
+| `--include` / `--exclude` | — | Title phrases, case-insensitive |
+| `--min-duration` / `--max-duration` | — | Seconds |
+| `--skip-existing` | off | Skip videos already `fetched` or `no_chapters` |
+| `--dry-run` | off | Report what would be checked; no YouTube, no writes |
+| `--json` | off | Print the fetched lists as JSON on stdout |
+
+Its own command, and always yt-dlp: like `transcript` and `categorize`, it never
+consults `--backend`, because the fetch is a yt-dlp call either way. The Data
+API cannot supply chapters, so there is no v3 path to choose.
+
+### Selecting videos
+
+The whole channel is the positional argument; a subset is `--id` repeated or a
+file; a single video is one `--id`. The file accepts three shapes:
+
+```json
+["dQw4w9WgXcQ", "hPoJWjJ9Ao8"]
+```
+
+```json
+{"video_ids": ["dQw4w9WgXcQ", "hPoJWjJ9Ao8"]}
+```
+
+```text
+# one per line; blank lines and comments ignored
+dQw4w9WgXcQ
+https://youtu.be/hPoJWjJ9Ao8
+```
+
+Ids and URLs are normalized and deduplicated in order. An explicitly named video
+must already be in the database: if any are not, the run stops before fetching
+and names them. That is the `transcript` rule, applied up front so a typo cannot
+pass for a video with no chapters.
+
+### What it stores
+
+One row per chapter in `video_chapters`, with millisecond spans, the title, and a
+contiguous `chapter_index`. `videos.chapters_status` records `fetched`,
+`no_chapters`, or `failed`, so a re-run with `--skip-existing` resumes instead of
+re-fetching videos it already checked. A re-fetch replaces the whole list for a
+video rather than merging, because YouTube can re-cut chapters.
+
+The normalization is total, so one odd entry does not fail a whole video: an
+entry without a start is dropped; a missing end falls back to the next chapter's
+start, then the video duration, then the start; an end before its start is
+clamped up; a missing title becomes empty.
+
 ## What each command persists
 
 | | `channels` | `videos` | `playlists` | `playlist_videos` |
@@ -1192,8 +1271,12 @@ per-query `--lang` on `tango-rs search` cannot be honoured for transcripts.
 | `search-transcripts` | — | — | — | — (read-only) |
 | `doctor` | — | — | — | — (read-only) |
 | `transcript` | — | — | — | — (writes `video_transcript*`) |
+| `chapters` | — | `chapters_status` | — | — (writes `video_chapters`) |
 
 "Stub" means the channel row exists only to satisfy the foreign key.
+
+`--with-chapters` on `video`, `playlist`, or `channel` additionally writes
+`video_chapters` and sets `videos.chapters_status` for the videos it harvests.
 
 Writes are queued: the harvester sends actions to a bounded in-process channel
 (capacity 200) consumed by one background task, which is drained before exit.

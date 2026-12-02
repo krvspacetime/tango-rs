@@ -81,6 +81,40 @@ pub struct VideoDetail {
     pub subtitles: Option<HashMap<String, Vec<SubtitleVariant>>>,
     #[serde(skip_serializing)]
     pub automatic_captions: Option<HashMap<String, Vec<SubtitleVariant>>>,
+
+    /// Chapters, when the extractor reports them.
+    ///
+    /// Absent means "this video has none" for the yt-dlp backend, which is why
+    /// the harvest can write `no_chapters` from a `None` without asking twice.
+    /// The v3 backend never populates this.
+    #[serde(default, skip_serializing)]
+    pub chapters: Option<Vec<ChapterEntry>>,
+}
+
+/// One chapter from a yt-dlp payload.
+///
+/// yt-dlp reports `start_time` and `end_time` as floating-point seconds, with
+/// no id and sometimes no title. Both bounds are optional here because a
+/// missing value has to be handled explicitly rather than deserialising the
+/// whole payload to an error.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+pub struct ChapterEntry {
+    pub start_time: Option<f64>,
+    pub end_time: Option<f64>,
+    pub title: Option<String>,
+}
+
+/// A chapter normalized for storage: integer milliseconds, sorted, reindexed.
+///
+/// The conversion from yt-dlp's floats happens once, in
+/// [`crate::chapters::normalize_chapters`], so the database rows and the JSON
+/// output cannot disagree about rounding or ordering.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct Chapter {
+    pub index: i32,
+    pub start_ms: i32,
+    pub end_ms: i32,
+    pub title: String,
 }
 
 /// One downloadable caption track.

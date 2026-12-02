@@ -188,6 +188,7 @@ impl<C: YoutubeV3> V3App<C> {
                 skip_existing,
                 skip_channel_refresh,
                 full,
+                with_chapters,
                 ..
             } => {
                 // Incremental is the default for a re-harvest: the uploads
@@ -228,6 +229,13 @@ impl<C: YoutubeV3> V3App<C> {
                     eprintln!(
                         "[v3][warn] --skip-channel-refresh is ignored: the channel lookup is what \
                          supplies uploads_playlist_id, so it is not optional here."
+                    );
+                }
+                if with_chapters {
+                    eprintln!(
+                        "[v3][warn] --with-chapters is ignored: the Data API has no chapters. \
+                         Use --backend ytdlp, or run `tango-rs chapters` against the harvested \
+                         channel afterwards."
                     );
                 }
 

@@ -20,6 +20,7 @@ pub mod app;
 pub mod app_v3;
 pub mod cancel;
 pub mod categorize;
+pub mod chapters;
 pub mod config;
 pub mod constants;
 pub mod doctor;

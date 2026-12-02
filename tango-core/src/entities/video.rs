@@ -49,6 +49,13 @@ pub struct Model {
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
     pub transcript_status: String,
+    /// Outcome of a chapter fetch: `pending`, `fetched`, `no_chapters`, or
+    /// `failed`. Free text with no CHECK, exactly like `transcript_status`.
+    ///
+    /// `pending` is the insert default and means *unknown*; the v3 backend
+    /// cannot see chapters, so a v3-only harvest leaves this pending until
+    /// `tango-rs chapters` (or a later yt-dlp harvest) fills it.
+    pub chapters_status: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

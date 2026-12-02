@@ -19,6 +19,9 @@ pub struct GetVideosParams {
     /// Only videos that already have a stored transcript. Kept separate from
     /// `transcript_status` because that is a tri-state, not a boolean.
     pub has_transcript: Option<bool>,
+    /// Only videos with a stored chapter list. "Checked and none" is not the
+    /// same as "has chapters"; this matches rows, so it is false for both.
+    pub has_chapters: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -29,6 +32,7 @@ pub struct ListVideosParams {
     pub desc: bool,
     pub channel_id: Option<String>,
     pub has_transcript: Option<bool>,
+    pub has_chapters: Option<bool>,
 }
 
 impl From<GetVideosParams> for ListVideosParams {
@@ -42,6 +46,7 @@ impl From<GetVideosParams> for ListVideosParams {
             desc: p.desc.unwrap_or(DEFAULT_VIDEOS_DESC),
             channel_id: p.channel_id,
             has_transcript: p.has_transcript,
+            has_chapters: p.has_chapters,
         }
     }
 }
@@ -81,6 +86,9 @@ pub struct Video {
     /// CHECK constraint, so treat an unrecognised value as unknown rather than
     /// assuming it is one of these.
     pub transcript_status: String,
+    /// Whether the video's chapters have been checked: `pending`, `fetched`,
+    /// `no_chapters`, or `failed`. Free text with no CHECK.
+    pub chapters_status: String,
     /// Whether the video has captions. `None` is unknown, *not* "no": the v3
     /// backend cannot see caption tracks, so a v3-only harvest leaves it NULL.
     pub captions_available: Option<bool>,
@@ -104,7 +112,7 @@ impl Video {
          v.duration_seconds, v.view_count, v.like_count, v.comment_count, \
          v.default_language, v.live_broadcast_content, v.source_tab, \
          v.transcript_status, v.captions_available, v.stats_refreshed_at, \
-         v.created_at, v.updated_at";
+         v.created_at, v.updated_at, v.chapters_status";
 
     pub fn from_row(row: &QueryResult) -> Result<Self, sea_orm::DbErr> {
         Ok(Self {
@@ -125,6 +133,7 @@ impl Video {
             live_broadcast_content: row.try_get("", "live_broadcast_content")?,
             source_tab: row.try_get("", "source_tab")?,
             transcript_status: row.try_get("", "transcript_status")?,
+            chapters_status: row.try_get("", "chapters_status")?,
             captions_available: row.try_get("", "captions_available")?,
             stats_refreshed_at: row.try_get("", "stats_refreshed_at")?,
             created_at: row.try_get("", "created_at")?,

@@ -17,9 +17,15 @@
 
 use crate::filter::VideoFilter;
 
-/// Restricts which videos are considered for a transcript.
+/// Restricts which videos a per-video pass considers.
+///
+/// Named for transcripts because that is the pass it was written for, then
+/// shared with chapters: both are "one yt-dlp call per harvested video, in
+/// newest-first order", so the same channel/id/tab/title/duration scope
+/// applies unchanged. [`TranscriptFilter`] is an alias kept so existing
+/// callers and docs do not have to change.
 #[derive(Debug, Clone, Default)]
-pub struct TranscriptFilter {
+pub struct VideoScope {
     /// Channel `UC...` ids or `@handles`. Empty means every channel.
     pub channels: Vec<String>,
     /// Specific video ids. Empty means no restriction.
@@ -34,7 +40,7 @@ pub struct TranscriptFilter {
     pub max_duration: Option<u32>,
 }
 
-impl std::fmt::Display for TranscriptFilter {
+impl std::fmt::Display for VideoScope {
     /// Renders like the command line that would produce it, so a log line can
     /// be pasted back into a shell.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -64,7 +70,7 @@ impl std::fmt::Display for TranscriptFilter {
     }
 }
 
-impl TranscriptFilter {
+impl VideoScope {
     pub fn new(
         channel: Option<&str>,
         ids: &[String],
@@ -166,6 +172,9 @@ impl TranscriptFilter {
         }
     }
 }
+
+/// Compatibility alias: the transcript pass still names its scope this way.
+pub type TranscriptFilter = VideoScope;
 
 /// Escapes the LIKE wildcards in a user-supplied phrase.
 ///

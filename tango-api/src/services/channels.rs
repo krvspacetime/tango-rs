@@ -111,7 +111,14 @@ impl<'a> ChannelsService<'a> {
                     WHERE v.channel_id = c.id) AS transcript_count, \
                   (SELECT count(*) FROM public.videos v \
                     WHERE v.channel_id = c.id AND v.transcript_status = 'pending') \
-                    AS pending_transcript_count \
+                    AS pending_transcript_count, \
+                  (SELECT count(DISTINCT ch.video_id)::bigint \
+                     FROM public.video_chapters ch \
+                     JOIN public.videos v ON v.id = ch.video_id \
+                    WHERE v.channel_id = c.id) AS chapter_count, \
+                  (SELECT count(*) FROM public.videos v \
+                    WHERE v.channel_id = c.id AND v.chapters_status = 'pending') \
+                    AS pending_chapter_count \
                   FROM public.channels c WHERE c.id = $1 OR c.handle = $1";
 
         let row = self
@@ -132,6 +139,8 @@ impl<'a> ChannelsService<'a> {
                 video_count: row.try_get("", "video_count")?,
                 transcript_count: row.try_get("", "transcript_count")?,
                 pending_transcript_count: row.try_get("", "pending_transcript_count")?,
+                chapter_count: row.try_get("", "chapter_count")?,
+                pending_chapter_count: row.try_get("", "pending_chapter_count")?,
             })),
             None => Ok(None),
         }
@@ -151,4 +160,11 @@ pub struct ChannelStats {
     /// free `contentDetails.caption` flag, so this is what a `tango-rs
     /// transcript` run would have left to do.
     pub pending_transcript_count: i64,
+    /// Videos in this channel that have at least one stored chapter. Mirrors
+    /// `transcript_count`: it counts videos, not chapter rows.
+    pub chapter_count: i64,
+    /// Harvested videos whose chapters have never been checked. The v3 backend
+    /// cannot fill chapters at all, so a v3-only channel reports every video
+    /// here until `tango-rs chapters` runs.
+    pub pending_chapter_count: i64,
 }

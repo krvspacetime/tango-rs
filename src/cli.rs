@@ -57,6 +57,7 @@ pub enum Subcommand {
     SearchTranscripts(SearchTranscriptsCommand),
     Doctor(DoctorCommand),
     Transcript(TranscriptCommand),
+    Chapters(ChaptersCommand),
     Status(StatusCommand),
 }
 
@@ -124,6 +125,67 @@ pub struct TranscriptCommand {
     /// report what would be fetched, using stored availability only. contacts
     /// neither YouTube nor the database for writes.
     pub dry_run: bool,
+}
+
+#[derive(FromArgs, PartialEq, Debug)]
+#[argh(subcommand, name = "chapters")]
+/// Fetch chapter lists for a channel's harvested videos, via yt-dlp.
+pub struct ChaptersCommand {
+    #[argh(positional)]
+    /// channel handle, UC... id, or channel URL. optional, so --id and
+    /// --from-file can be used on their own.
+    pub channel: Option<String>,
+
+    #[argh(option, default = "5")]
+    /// how many videos to check. (default: 5)
+    pub limit: u64,
+
+    #[argh(option)]
+    /// only these videos, by id or watch/youtu.be URL. repeatable. bypasses
+    /// the channel, so `--id` alone is valid.
+    pub id: Vec<String>,
+
+    #[argh(option)]
+    /// read more videos from a file: a JSON array, a
+    /// {"video_ids": [...]} object, or a plain newline-delimited list.
+    pub from_file: Option<String>,
+
+    #[argh(option)]
+    /// only videos from these channel tabs: videos, shorts, live, playlists.
+    /// repeatable. NOTE: only the yt-dlp backend records a tab, so this
+    /// matches nothing on a v3-harvested channel.
+    pub tab: Vec<String>,
+
+    #[argh(option)]
+    /// keep only videos whose title contains this, case-insensitive. same
+    /// phrases as the transcript command's --include.
+    pub include: Vec<String>,
+
+    #[argh(option)]
+    /// drop videos whose title contains this. applied after --include.
+    pub exclude: Vec<String>,
+
+    #[argh(option)]
+    /// only videos at least this many seconds long.
+    pub min_duration: Option<u32>,
+
+    #[argh(option)]
+    /// only videos at most this many seconds long.
+    pub max_duration: Option<u32>,
+
+    #[argh(switch)]
+    /// skip videos already checked (chapter list fetched, or confirmed to
+    /// have none). use this to resume an interrupted run.
+    pub skip_existing: bool,
+
+    #[argh(switch)]
+    /// report what would be checked. contacts neither YouTube nor the
+    /// database for writes.
+    pub dry_run: bool,
+
+    #[argh(switch)]
+    /// print the fetched chapter lists as json instead of progress lines.
+    pub json: bool,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -309,6 +371,12 @@ pub struct VideoCommand {
     /// filename is placed in ./out. omitted by default - the database is the
     /// store and a per-run snapshot is not needed for it to be useful.
     pub output: Option<String>,
+
+    #[argh(switch)]
+    /// also store the video's chapters. the yt-dlp payload already carries
+    /// them, so this costs no extra request, only the writes. off by default;
+    /// `tango-rs chapters` can backfill later.
+    pub with_chapters: bool,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -331,6 +399,12 @@ pub struct PlaylistCommand {
     /// write a JSON snapshot of the harvested video records to this path. a
     /// bare filename is placed in ./out. omitted by default.
     pub output: Option<String>,
+
+    #[argh(switch)]
+    /// also store chapters for the videos this run collects. the yt-dlp
+    /// payload already carries them, so this costs no extra request. off by
+    /// default.
+    pub with_chapters: bool,
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -413,6 +487,12 @@ pub struct ChannelCommand {
     /// bare filename is placed in ./out. videos harvested from discovered
     /// playlists are not included. omitted by default.
     pub output: Option<String>,
+
+    #[argh(switch)]
+    /// also store chapters for the videos this run harvests. the yt-dlp
+    /// payload already carries them, so this costs no extra request, only the
+    /// writes. off by default; `tango-rs chapters` can backfill later.
+    pub with_chapters: bool,
 }
 
 impl From<Subcommand> for Event {
@@ -427,16 +507,19 @@ impl From<Subcommand> for Event {
             | Subcommand::SearchTranscripts(_)
             | Subcommand::Doctor(_)
             | Subcommand::Transcript(_)
+            | Subcommand::Chapters(_)
             | Subcommand::Status(_) => unreachable!("handled before dispatch"),
             Subcommand::Video(cmd) => Event::HarvestVideo {
                 url: cmd.url,
                 output: cmd.output,
+                with_chapters: cmd.with_chapters,
             },
             Subcommand::Playlist(cmd) => Event::HarvestPlaylist {
                 url: cmd.url,
                 collect_videos: cmd.collect_videos,
                 video_limit: cmd.video_limit,
                 output: cmd.output,
+                with_chapters: cmd.with_chapters,
             },
             Subcommand::Channel(cmd) => Event::HarvestChannel {
                 url: cmd.url,
@@ -452,6 +535,7 @@ impl From<Subcommand> for Event {
                 playlist_limit: cmd.playlist_limit,
                 collect_videos: cmd.collect_videos,
                 video_limit: cmd.video_limit,
+                with_chapters: cmd.with_chapters,
                 output: cmd.output,
             },
         }

@@ -55,6 +55,24 @@ impl<'a> VideosService<'a> {
             }
         }
 
+        if let Some(has_chapters) = params.has_chapters {
+            // Like `has_transcript`, matched on the rows rather than on the
+            // status: `no_chapters` and `failed` are both "no chapters stored".
+            if has_chapters {
+                filters.push(
+                    "EXISTS (SELECT 1 FROM public.video_chapters ch \
+                     WHERE ch.video_id = v.id)"
+                        .to_string(),
+                );
+            } else {
+                filters.push(
+                    "NOT EXISTS (SELECT 1 FROM public.video_chapters ch \
+                     WHERE ch.video_id = v.id)"
+                        .to_string(),
+                );
+            }
+        }
+
         let where_clause = if filters.is_empty() {
             String::new()
         } else {

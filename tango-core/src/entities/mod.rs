@@ -1,4 +1,5 @@
 pub mod channel;
+pub mod chapter;
 pub mod playlist;
 pub mod playlist_video;
 pub mod transcript;

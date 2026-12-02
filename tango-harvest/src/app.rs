@@ -34,6 +34,8 @@ struct HarvestChannelArgs<'a> {
     playlist_limit: Option<u64>,
     collect_videos: bool,
     video_limit: Option<u64>,
+    /// Also store chapters from the payloads this run fetches. Opt-in.
+    with_chapters: bool,
     output: Option<&'a str>,
 }
 
@@ -173,6 +175,10 @@ impl<B: YoutubeBackend> App<B> {
                     DbAction::SaveVideo(record) => {
                         db_worker_service.save_records(vec![record]).await
                     }
+                    DbAction::SaveChapters { video_id, chapters } => db_worker_service
+                        .save_chapters(&video_id, &chapters)
+                        .await
+                        .map(|_| ()),
                     DbAction::SavePlaylist(playlist) => {
                         db_worker_service.save_playlist(playlist).await
                     }
@@ -224,17 +230,29 @@ impl<B: YoutubeBackend> App<B> {
 
     pub async fn dispatch(&self, event: Event) -> anyhow::Result<()> {
         match event {
-            Event::HarvestVideo { url, output } => {
-                self.handle_harvest_video(&url, output.as_deref()).await?;
+            Event::HarvestVideo {
+                url,
+                output,
+                with_chapters,
+            } => {
+                self.handle_harvest_video(&url, output.as_deref(), with_chapters)
+                    .await?;
             }
             Event::HarvestPlaylist {
                 url,
                 collect_videos,
                 video_limit,
                 output,
+                with_chapters,
             } => {
-                self.handle_harvest_playlist(&url, collect_videos, video_limit, output.as_deref())
-                    .await?;
+                self.handle_harvest_playlist(
+                    &url,
+                    collect_videos,
+                    video_limit,
+                    output.as_deref(),
+                    with_chapters,
+                )
+                .await?;
             }
             Event::HarvestChannel {
                 url,
@@ -250,6 +268,7 @@ impl<B: YoutubeBackend> App<B> {
                 playlist_limit,
                 collect_videos,
                 video_limit,
+                with_chapters,
                 output,
             } => {
                 self.handle_harvest_channel(HarvestChannelArgs {
@@ -268,6 +287,7 @@ impl<B: YoutubeBackend> App<B> {
                     playlist_limit,
                     collect_videos,
                     video_limit,
+                    with_chapters,
                     output: output.as_deref(),
                 })
                 .await?;
@@ -276,7 +296,12 @@ impl<B: YoutubeBackend> App<B> {
         Ok(())
     }
 
-    async fn handle_harvest_video(&self, url: &str, output: Option<&str>) -> anyhow::Result<()> {
+    async fn handle_harvest_video(
+        &self,
+        url: &str,
+        output: Option<&str>,
+        with_chapters: bool,
+    ) -> anyhow::Result<()> {
         eprintln!("[event] handling HarvestVideo for: {}", url);
         let video_start = Instant::now();
         let mut records = Vec::new();
@@ -284,6 +309,15 @@ impl<B: YoutubeBackend> App<B> {
         match self.backend.extract_video(url).await {
             Ok(detail) => {
                 let subtitle_availability = inspect_subtitles(&detail);
+                // Chapters ride along in the same payload, so this is opt-in rather than
+                // a second request: `--with-chapters` asks for the extra writes.
+                let chapters = with_chapters.then(|| {
+                    crate::chapters::normalize_chapters(
+                        detail.chapters.as_deref().unwrap_or(&[]),
+                        detail.duration,
+                    )
+                });
+                let video_id = detail.id.clone();
                 let record = VideoRecord {
                     playlist_id: None,
                     playlist_title: None,
@@ -304,6 +338,12 @@ impl<B: YoutubeBackend> App<B> {
                     records.push(record.clone());
                 }
                 let _ = self.tx.send(DbAction::SaveVideo(record)).await;
+                if let Some(chapters) = chapters {
+                    let _ = self
+                        .tx
+                        .send(DbAction::SaveChapters { video_id, chapters })
+                        .await;
+                }
             }
             Err(e) => eprintln!("[error] failed to extract {url}: {e:#}"),
         }
@@ -321,6 +361,7 @@ impl<B: YoutubeBackend> App<B> {
         collect_videos: bool,
         video_limit: Option<u64>,
         output: Option<&str>,
+        with_chapters: bool,
     ) -> anyhow::Result<()> {
         eprintln!(
             "[event] handling HarvestPlaylist for: {} (collect_videos: {})",
@@ -362,6 +403,12 @@ impl<B: YoutubeBackend> App<B> {
                     match self.backend.extract_video(&video_url).await {
                         Ok(detail) => {
                             let subtitle_availability = inspect_subtitles(&detail);
+                            let chapters = with_chapters.then(|| {
+                                crate::chapters::normalize_chapters(
+                                    detail.chapters.as_deref().unwrap_or(&[]),
+                                    detail.duration,
+                                )
+                            });
                             let record = VideoRecord {
                                 playlist_id: Some(playlist.id.clone()),
                                 playlist_title: Some(playlist.title.clone()),
@@ -384,6 +431,15 @@ impl<B: YoutubeBackend> App<B> {
                                 records.push(record.clone());
                             }
                             let _ = self.tx.send(DbAction::SaveVideo(record)).await;
+                            if let Some(chapters) = chapters {
+                                let _ = self
+                                    .tx
+                                    .send(DbAction::SaveChapters {
+                                        video_id: entry.id.clone(),
+                                        chapters,
+                                    })
+                                    .await;
+                            }
                             let _ = self
                                 .tx
                                 .send(DbAction::SavePlaylistVideoRelation {
@@ -480,6 +536,7 @@ impl<B: YoutubeBackend> App<B> {
                         tab_output.as_deref(),
                         &skip,
                         &args.filter,
+                        args.with_chapters,
                     )
                     .await?;
                 if !result.complete {
@@ -562,6 +619,7 @@ impl<B: YoutubeBackend> App<B> {
         output: Option<&str>,
         skip: &HashSet<String>,
         filter: &VideoFilter,
+        with_chapters: bool,
     ) -> anyhow::Result<TabResult> {
         let mut records = Vec::new();
         // Tracked separately from `records`, which only grows when a snapshot
@@ -652,6 +710,12 @@ impl<B: YoutubeBackend> App<B> {
             match self.backend.extract_video(&watch_url).await {
                 Ok(detail) => {
                     let subtitle_availability = inspect_subtitles(&detail);
+                    let chapters = with_chapters.then(|| {
+                        crate::chapters::normalize_chapters(
+                            detail.chapters.as_deref().unwrap_or(&[]),
+                            detail.duration,
+                        )
+                    });
                     let record = VideoRecord {
                         playlist_id: entry.playlist_id.clone(),
                         playlist_title: entry.playlist_title.clone(),
@@ -687,6 +751,15 @@ impl<B: YoutubeBackend> App<B> {
                     // The video row must exist before the membership row that
                     // references it, and the queue is consumed in order.
                     let _ = self.tx.send(DbAction::SaveVideo(record.clone())).await;
+                    if let Some(chapters) = chapters {
+                        let _ = self
+                            .tx
+                            .send(DbAction::SaveChapters {
+                                video_id: record.detail.id.clone(),
+                                chapters,
+                            })
+                            .await;
+                    }
 
                     // The flat listing already knows which uploads playlist
                     // this video belongs to and at what index, so membership
@@ -815,6 +888,7 @@ impl<B: YoutubeBackend> App<B> {
                     // snapshotted; they previously shared a single hardcoded
                     // temp file that each playlist overwrote.
                     None,
+                    args.with_chapters,
                 )
                 .await
             {

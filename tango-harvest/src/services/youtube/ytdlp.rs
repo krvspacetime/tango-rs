@@ -157,6 +157,23 @@ impl YtdlpBackend {
             .ok_or_else(|| anyhow::anyhow!("yt-dlp --version produced no output"))
     }
 
+    /// The full metadata payload for one video.
+    ///
+    /// One `--dump-json` invocation, and the call the chapter pass makes. The
+    /// transcript path uses it too, through `subtitle_availability`, because
+    /// the same payload carries both the caption tracks and the chapters.
+    pub async fn video_detail(&self, url: &str) -> anyhow::Result<VideoDetail> {
+        let args = video_args(url);
+        let line = self
+            .run(&args, url)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("yt-dlp returned no output for {url}"))?;
+        serde_json::from_str(&line)
+            .with_context(|| format!("could not parse yt-dlp output for {url}"))
+    }
+
     /// Which caption tracks a video has, with their download URLs.
     ///
     /// One invocation, and the only yt-dlp call a transcript pass makes. The
@@ -167,16 +184,7 @@ impl YtdlpBackend {
         &self,
         url: &str,
     ) -> anyhow::Result<crate::models::youtube::SubtitleAvailability> {
-        let args = video_args(url);
-        let line = self
-            .run(&args, url)
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("yt-dlp returned no output for {url}"))?;
-        let detail: VideoDetail = serde_json::from_str(&line)
-            .with_context(|| format!("could not parse yt-dlp output for {url}"))?;
-        Ok(inspect_subtitles(&detail))
+        Ok(inspect_subtitles(&self.video_detail(url).await?))
     }
 
     /// Single-shot extraction, used by the retrying `extract_video`.

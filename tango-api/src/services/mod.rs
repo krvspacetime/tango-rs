@@ -1,4 +1,5 @@
 pub mod channels;
+pub mod chapters;
 pub mod playlists;
 pub mod search;
 pub mod transcripts;
@@ -28,6 +29,10 @@ impl ServiceContext {
 
     pub fn channels(&self) -> channels::ChannelsService<'_> {
         channels::ChannelsService::new(self)
+    }
+
+    pub fn chapters(&self) -> chapters::ChaptersService<'_> {
+        chapters::ChaptersService::new(self)
     }
 
     pub fn playlists(&self) -> playlists::PlaylistsService<'_> {

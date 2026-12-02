@@ -14,7 +14,7 @@ tango-api ───────────────────────�
 | Crate | Owns | Does not own |
 | --- | --- | --- |
 | `tango-core` | entities, migrations, search and transcript-search contract, shared `.env`/profile resolution | anything that contacts YouTube |
-| `tango-harvest` | yt-dlp and Data API backends, harvest pipelines, transcript ingestion, `doctor`, `categorize` | the schema definition, the SQL contract |
+| `tango-harvest` | yt-dlp and Data API backends, harvest pipelines, transcript ingestion, chapters, `doctor`, `categorize` | the schema definition, the SQL contract |
 | `tango-api` | the read-only HTTP surface, as a library and a stock binary | harvesting, writes, project-specific endpoints |
 | `tango-rs` | argument parsing, output, the binary | domain logic |
 

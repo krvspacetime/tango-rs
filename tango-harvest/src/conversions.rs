@@ -76,6 +76,11 @@ impl From<VideoRecord> for ActiveModel {
             created_at: Set(now),
             updated_at: Set(now),
             transcript_status: Set("pending".to_string()),
+            // A yt-dlp harvest stores chapters from the same payload; a v3
+            // harvest cannot see them, so this stays pending until the chapters
+            // pass runs. Not in the conflict-update list below, so a re-harvest
+            // does not erase a completed chapter status.
+            chapters_status: Set("pending".to_string()),
         }
     }
 }

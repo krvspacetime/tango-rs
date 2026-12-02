@@ -10,6 +10,7 @@ use crate::{
     errors::ApiError,
     extract::Params,
     models::{
+        chapters::ChapterList,
         pagination::PaginatedResponse,
         videos::{GetVideosParams, Video},
     },
@@ -24,6 +25,7 @@ where
     Router::new()
         .route("/videos", get(list_videos))
         .route("/videos/{id}", get(get_video))
+        .route("/videos/{id}/chapters", get(get_chapters))
 }
 
 async fn list_videos(
@@ -51,4 +53,26 @@ async fn get_video(
         // is not a server fault, and the two are not interchangeable to a
         // client retrying.
         .ok_or_else(|| ApiError::NotFound(format!("no video with id {id}")))
+}
+
+/// Every stored chapter of one video, in playback order.
+///
+/// Three answers are kept distinct: 404 for a video that is not in the corpus,
+/// 404 for a video whose chapters have never been checked (`pending`), and 200
+/// with an empty list for one that was checked and has none. A `failed` status
+/// is a 200 with the status and an empty list: the caller needs to see that the
+/// attempt happened rather than a 404 that looks like a missing video.
+async fn get_chapters(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<ChapterList>, ApiError> {
+    let service = ServiceContext::new(state.pool.clone());
+
+    match service.chapters().for_video(&id).await? {
+        None => Err(ApiError::NotFound(format!("no video with id {id}"))),
+        Some(list) if list.status == "pending" => Err(ApiError::NotFound(format!(
+            "no chapters stored for {id}; run `tango-rs chapters --id {id}` first"
+        ))),
+        Some(list) => Ok(Json(list)),
+    }
 }
