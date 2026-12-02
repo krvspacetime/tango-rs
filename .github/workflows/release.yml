@@ -143,9 +143,24 @@ jobs:
           else
             # Notes are the annotated tag message, the same text the CHANGELOG
             # and the tag carry, so the release page cannot drift from them.
-            gh release create "$GITHUB_REF_NAME" \
-              --title "$GITHUB_REF_NAME" \
-              --notes-from-tag \
-              --verify-tag \
-              ./*
+            # Read it with git rather than `--notes-from-tag`: that flag falls
+            # back to the tagged commit's message, which is what the runner
+            # picked. Fetch the tag object explicitly so the annotation is
+            # present, and fall back to generated notes only if it is empty.
+            git fetch --force --tags origin \
+              "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" >/dev/null 2>&1 || true
+            tag_notes=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME")
+            if [ -n "$tag_notes" ]; then
+              gh release create "$GITHUB_REF_NAME" \
+                --title "$GITHUB_REF_NAME" \
+                --verify-tag \
+                --notes "$tag_notes" \
+                ./*
+            else
+              gh release create "$GITHUB_REF_NAME" \
+                --title "$GITHUB_REF_NAME" \
+                --verify-tag \
+                --generate-notes \
+                ./*
+            fi
           fi
