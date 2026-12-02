@@ -84,7 +84,13 @@ jobs:
             # GNU tar has no zip writer; on the Windows runner `tar -a` with a
             # .zip suffix silently produces an uncompressed tar named .zip.
             # Compress-Archive produces a real zip.
-            pwsh -NoProfile -Command "Compress-Archive -LiteralPath '$PWD/$name' -DestinationPath '$PWD/$name.zip' -Force"
+            #
+            # Relative paths, not `$PWD`: under Git Bash `$PWD` is an MSYS path
+            # (`/d/a/...`), which pwsh reads as a Windows path on the current
+            # drive (`D:\d\a\...`) and cannot find. pwsh inherits the Windows
+            # working directory of the `dist` this `cd` moved into, so `$name`
+            # resolves there.
+            pwsh -NoProfile -Command "Compress-Archive -LiteralPath '$name' -DestinationPath '$name.zip' -Force"
           else
             # -a picks gzip for .tar.gz on both bsdtar and GNU tar, but say it out loud.
             tar -czf "${name}.tar.gz" "$name"
