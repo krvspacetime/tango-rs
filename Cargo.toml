@@ -43,7 +43,7 @@ members = ["tango-api", "tango-core", "tango-harvest", "templates/project"]
 # here points every crate that has no README of its own at this one, so the text
 # cannot drift; `tango-api` keeps the crate-level README it already had and names
 # it directly.
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/krvspacetime/tango-rs"

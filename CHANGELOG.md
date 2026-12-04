@@ -5,6 +5,24 @@ tag. The contract that makes an upgrade safe is in
 [docs/projects.md](docs/projects.md); the SQL surface and its version are in
 [docs/rpc.md](docs/rpc.md).
 
+## v0.2.3 - 2026-12-05
+
+**Changed.** `tango-rs chapters` now reads the chapter markers out of the watch
+page instead of running a yt-dlp extraction per video, then falls back to yt-dlp
+when the page cannot be used (a consent wall, a robot check, or a markup change).
+The same chapters are stored - including the untitled 0-second chapter yt-dlp
+reports - and the pass is roughly an order of magnitude faster. Set
+`TANGO_CHAPTERS_DIRECT=0` to disable the fast path.
+
+**Migrations.** None added. The 27 in `tango-core/migrations.lock` are unchanged
+from their release hashes.
+
+**Contract version.** `tango_contract_version()` is unchanged - no SQL function
+changed, so the bump rule in `docs/rpc.md` is not triggered.
+
+**Breaking changes.** None. The `chapters` command's flags and output are
+unchanged.
+
 ## v0.2.2 - 2026-12-02
 
 **Added.** `tango-rs chapters` fetches chapter lists via yt-dlp and stores them in
