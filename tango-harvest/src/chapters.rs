@@ -1,15 +1,19 @@
 //! Fetching chapter lists for already-harvested videos.
 //!
-//! Chapters are a yt-dlp-only fact: the Data API has no field for them, so the
-//! v3 backend cannot fill them and a separate pass is the only way to cover a
-//! v3-harvested channel. The pass is deliberately shaped like `transcript`:
-//! one `--dump-json` call per video, newest first, keyed on the video so a
-//! re-run replaces rather than duplicates.
+//! Chapters are not in the Data API, so a separate pass is the only way to
+//! cover a v3-harvested channel. The pass is keyed on the video, so a re-run
+//! replaces rather than duplicates.
 //!
-//! The one thing chapters have on transcripts is that the harvest path can fill
-//! them for free. A yt-dlp `--dump-json` payload already carries `chapters`, so
-//! `app.rs` stores them alongside each harvested video; this pass then only has
-//! to cover what a v3 harvest or an older yt-dlp run left behind.
+//! The fast path reads the markers out of the watch page's embedded player
+//! response (`services::youtube::chapters_page`): an HTTP GET plus a JSON walk
+//! rather than a full yt-dlp extraction. When the page cannot be used - a
+//! consent wall, a robot check, or a markup change - it falls back to one
+//! `--dump-json` call, exactly as before.
+//!
+//! The harvest path can also fill chapters for free: a yt-dlp `--dump-json`
+//! payload already carries `chapters`, so `app.rs` stores them alongside each
+//! harvested video; this pass then only has to cover what a v3 harvest or an
+//! older yt-dlp run left behind.
 //!
 //! `chapters_status` on the video row records the outcome, so "checked, none"
 //! is distinguishable from "never checked" - most videos have no chapters.
@@ -23,6 +27,7 @@ use anyhow::Context;
 
 use crate::models::youtube::{Chapter, ChapterEntry};
 use crate::services::db::{ChapterTarget, DbService};
+use crate::services::youtube::chapters_page;
 use crate::services::youtube::ytdlp::YtdlpBackend;
 use crate::transcript_filter::VideoScope;
 
@@ -59,21 +64,51 @@ pub struct ChapterReport {
     pub no_chapters: u64,
     pub failed: u64,
     pub chapter_count: u64,
+    /// Videos answered by the watch-page fast path.
+    pub direct_fetches: u64,
+    /// Videos that needed a yt-dlp extraction (fast path unavailable).
+    pub ytdlp_fetches: u64,
     pub fetch_seconds: f64,
     pub store_seconds: f64,
     pub results: Vec<ChapterResult>,
 }
 
+/// One video's chapters, with the source that supplied them.
+struct FetchedChapters {
+    title: String,
+    duration: Option<f64>,
+    chapters: Vec<ChapterEntry>,
+    /// True when the watch-page fast path answered.
+    direct: bool,
+}
+
 pub struct ChapterRunner {
     backend: YtdlpBackend,
     db: Arc<DbService>,
+    /// The watch-page fast path. `None` when it is disabled or no client could
+    /// be built, in which case every video goes through yt-dlp.
+    client: Option<reqwest::Client>,
 }
 
 impl ChapterRunner {
     pub fn new(db: Arc<DbService>, ytdlp_path: PathBuf, timeout: Option<Duration>) -> Self {
+        // `TANGO_CHAPTERS_DIRECT=0` (or `false`) turns the fast path off, for
+        // when YouTube is serving something the parser does not recognise.
+        let direct_enabled = std::env::var("TANGO_CHAPTERS_DIRECT")
+            .map(|value| value != "0" && !value.eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
+        let client = direct_enabled
+            .then(|| {
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(45))
+                    .build()
+                    .ok()
+            })
+            .flatten();
         Self {
             backend: YtdlpBackend::with_timeout(ytdlp_path, timeout),
             db,
+            client,
         }
     }
 
@@ -128,11 +163,8 @@ impl ChapterRunner {
         }
 
         let fetch_started = Instant::now();
-        let detail = match self.backend.video_detail(&watch_url(&target.id)).await {
-            Ok(detail) => {
-                report.fetch_seconds += fetch_started.elapsed().as_secs_f64();
-                detail
-            }
+        let fetched = match self.fetch_chapters(&target.id).await {
+            Ok(fetched) => fetched,
             Err(e) => {
                 report.failed += 1;
                 let _ = self.db.set_chapters_status(&target.id, "failed").await;
@@ -140,12 +172,21 @@ impl ChapterRunner {
                 return;
             }
         };
+        report.fetch_seconds += fetch_started.elapsed().as_secs_f64();
+        if fetched.direct {
+            report.direct_fetches += 1;
+        } else {
+            report.ytdlp_fetches += 1;
+        }
+        let source = if fetched.direct {
+            "watch page"
+        } else {
+            "yt-dlp"
+        };
 
-        // An absent `chapters` key means "none" for yt-dlp, so it is treated as
-        // an empty list rather than as unknown. The status written below makes
-        // that explicit on the row.
-        let chapters =
-            normalize_chapters(detail.chapters.as_deref().unwrap_or(&[]), detail.duration);
+        // An empty list is "checked, none" and is stored as such; the status
+        // written below makes it explicit on the row.
+        let chapters = normalize_chapters(&fetched.chapters, fetched.duration);
 
         let store_started = Instant::now();
         match self.db.save_chapters(&target.id, &chapters).await {
@@ -153,19 +194,19 @@ impl ChapterRunner {
                 report.store_seconds += store_started.elapsed().as_secs_f64();
                 if chapters.is_empty() {
                     report.no_chapters += 1;
-                    eprintln!("{prefix} {}: no chapters", target.id);
+                    eprintln!("{prefix} {}: no chapters ({source})", target.id);
                 } else {
                     report.fetched += 1;
                     report.chapter_count += chapters.len() as u64;
                     eprintln!(
-                        "{prefix} {}: stored {} chapter(s)",
+                        "{prefix} {}: stored {} chapter(s) ({source})",
                         target.id,
                         chapters.len()
                     );
                 }
                 report.results.push(ChapterResult {
                     video_id: target.id.clone(),
-                    title: detail.title,
+                    title: fetched.title,
                     chapters,
                 });
             }
@@ -175,6 +216,38 @@ impl ChapterRunner {
                 eprintln!("{prefix} {}: could not store chapters: {e:#}", target.id);
             }
         }
+    }
+
+    /// The chapter list for one video: the watch page first, yt-dlp as a
+    /// fallback.
+    ///
+    /// The page path is an order of magnitude cheaper when it works and yields
+    /// the same shape, so only the source needs to be reported back.
+    async fn fetch_chapters(&self, video_id: &str) -> anyhow::Result<FetchedChapters> {
+        if let Some(client) = &self.client {
+            match chapters_page::fetch(client, video_id).await {
+                Ok(direct) => {
+                    return Ok(FetchedChapters {
+                        title: direct.title.unwrap_or_default(),
+                        duration: direct.duration,
+                        chapters: direct.chapters,
+                        direct: true,
+                    });
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[chapters] {video_id}: watch page unusable ({e:#}); falling back to yt-dlp"
+                    );
+                }
+            }
+        }
+        let detail = self.backend.video_detail(&watch_url(video_id)).await?;
+        Ok(FetchedChapters {
+            title: detail.title,
+            duration: detail.duration,
+            chapters: detail.chapters.unwrap_or_default(),
+            direct: false,
+        })
     }
 
     fn report(&self, report: &ChapterReport, elapsed: Duration) {
@@ -196,8 +269,12 @@ impl ChapterRunner {
         );
         if report.fetched > 0 || report.no_chapters > 0 || report.failed > 0 {
             eprintln!(
-                "[timing] yt-dlp {:.1}s, database {:.1}s (of {:.1?} total)",
+                "[timing] fetch {:.1}s, database {:.1}s (of {:.1?} total)",
                 report.fetch_seconds, report.store_seconds, elapsed
+            );
+            eprintln!(
+                "[chapters] fetch source: {} watch page, {} yt-dlp",
+                report.direct_fetches, report.ytdlp_fetches
             );
         }
     }
