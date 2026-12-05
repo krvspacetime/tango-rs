@@ -5,6 +5,12 @@ tag. The contract that makes an upgrade safe is in
 [the README](README.md#using-tango-rs-in-another-project); the SQL surface and
 its version are in [docs/rpc.md](docs/rpc.md).
 
+## v0.3.1 - 2026-12-05
+
+**Docs.** The README no longer says the crates are unpublished, and the
+downstream example now shows the crates.io versions alongside the git-tag pin.
+No code, migration, or contract change from v0.3.0.
+
 ## v0.3.0 - 2026-12-05
 
 **Added.** `GET /videos/{id}/chapters` accepts `page` and `page_size` (default

@@ -467,7 +467,8 @@ require installing the harvester. Full reference in
 ## Using tango-rs in another project
 
 A project can depend on the tango crates without forking this repository: it
-keeps its own tables and endpoints, and updates by moving a version tag.
+keeps its own tables and endpoints, and updates by moving a version requirement
+or tag.
 
 ```text
 project/
@@ -491,13 +492,21 @@ tango-core = { path = "../tango-rs/tango-core" }
 tango-api  = { path = "../tango-rs/tango-api" }
 ```
 
-Git tags for a released version — updating is changing the tag and running
-`cargo update`:
+Published versions from crates.io — updating is changing the requirement and
+running `cargo update`:
 
 ```toml
 [dependencies]
-tango-core = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" }
-tango-api  = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" }
+tango-core = "0.3"
+tango-api  = "0.3"
+```
+
+Git tags pin the exact release when a tag is what the project tracks:
+
+```toml
+[dependencies]
+tango-core = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.3.1" }
+tango-api  = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.3.1" }
 ```
 
 | Crate | Needed for |
@@ -506,11 +515,11 @@ tango-api  = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" 
 | `tango-api` | serving HTTP: the stock routes, or the stock routes plus the project's own. Depends on `tango-core` only |
 | `tango-harvest` | optional; only if the project calls harvest pipelines in-process instead of running the `tango-rs` binary. The API never needs it |
 
-Nothing is published to crates.io yet; a git tag is the supported way to depend
-on a release. The supported way to harvest is still the installed binary: it
-keeps the heavy backends and HTTP clients out of a project that only wants to
-read the corpus, and keeps the CLI's resumable, idempotent behaviour as the one
-implementation.
+The crates are published to crates.io. A version requirement takes compatible
+updates; a tag pins the exact commit. The supported way to harvest is still the
+installed binary: it keeps the heavy backends and HTTP clients out of a project
+that only wants to read the corpus, and keeps the CLI's resumable, idempotent
+behaviour as the one implementation.
 
 ### The project's own tables
 
