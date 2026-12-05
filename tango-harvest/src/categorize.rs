@@ -78,17 +78,28 @@ impl Categorizer {
         let url = channel_url(channel)?;
         eprintln!("[categorize] listing the Shorts tab for {url}");
 
-        let entries = self
-            .backend
-            .extract_channel(&url, None, "shorts")
-            .await
-            .map_err(|e| anyhow::anyhow!("could not list the Shorts tab: {e:#}"))?;
+        let entries = match self.backend.extract_channel(&url, None, "shorts").await {
+            Ok(entries) => entries,
+            // yt-dlp exits non-zero for a channel that has no Shorts tab at all.
+            // That is the answer, not a failure: the channel has no Shorts to
+            // mark, exactly like a channel whose Shorts tab is empty. Without
+            // this the admin's categorize action would report a failed run for
+            // every channel that has never posted a Short.
+            Err(e) => {
+                let message = format!("{e:#}");
+                if crate::app::is_missing_tab(&message) {
+                    eprintln!("[summary] {url}: no Shorts tab ({:.1?})", start.elapsed());
+                    return Ok(CategorizeReport::default());
+                }
+                return Err(anyhow::anyhow!("could not list the Shorts tab: {message}"));
+            }
+        };
 
         let ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
         let listed = ids.len() as u64;
         if ids.is_empty() {
             eprintln!(
-                "[summary] {url}: no Shorts tab, or no Shorts ({:.1?})",
+                "[summary] {url}: the Shorts tab listed nothing ({:.1?})",
                 start.elapsed()
             );
             return Ok(CategorizeReport::default());

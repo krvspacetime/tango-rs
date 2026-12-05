@@ -68,7 +68,7 @@ fn describe_limit(limit: Option<u64>) -> String {
 const MISSING_TAB_MARKERS: [&str; 3] =
     ["does not have a", "not currently live", "does not have an"];
 
-fn is_missing_tab(message: &str) -> bool {
+pub(crate) fn is_missing_tab(message: &str) -> bool {
     let lowered = message.to_lowercase();
     MISSING_TAB_MARKERS.iter().any(|m| lowered.contains(m))
 }
@@ -955,5 +955,33 @@ impl<B: YoutubeBackend> App<B> {
         if let Some(handle) = self.db_handle.take() {
             let _ = handle.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_missing_tab;
+
+    #[test]
+    fn a_missing_tab_is_recognised_from_yt_dlp_text() {
+        // The exact shape yt-dlp reports for a channel with no Shorts tab: a
+        // non-zero exit whose stderr says so. This is the message `categorize`
+        // now treats as "nothing to mark" rather than a failed run.
+        assert!(is_missing_tab(
+            "yt-dlp exited with exit code: 1 for \
+             https://www.youtube.com/channel/UCZrxXp1reP8E353rZsB3jaA/shorts\n\
+             ERROR: [youtube:tab] UCZrxXp1reP8E353rZsB3jaA: This channel does not \
+             have a shorts tab"
+        ));
+        assert!(is_missing_tab("This channel does not have a live tab"));
+        assert!(is_missing_tab("The channel is not currently live"));
+    }
+
+    #[test]
+    fn a_real_failure_is_not_a_missing_tab() {
+        // A network or consent failure must still surface as an error.
+        assert!(!is_missing_tab(
+            "yt-dlp exited with exit code: 1\nERROR: Sign in to confirm you're not a bot"
+        ));
     }
 }

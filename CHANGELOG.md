@@ -5,6 +5,25 @@ tag. The contract that makes an upgrade safe is in
 [docs/projects.md](docs/projects.md); the SQL surface and its version are in
 [docs/rpc.md](docs/rpc.md).
 
+## v0.2.4 - 2026-12-05
+
+**Changed.** `tango-rs categorize` no longer aborts when the channel has no
+Shorts tab. yt-dlp exits non-zero for a channel with no Shorts tab; that is now
+treated as "nothing to mark" - a one-line summary and exit 0, the same as a
+channel whose Shorts tab is empty. A real listing failure (a consent wall, a
+network error) still fails. This matters for callers that run `categorize`
+across every harvested channel, where a channel with no Shorts tab is normal
+rather than exceptional.
+
+**Migrations.** None added. The 27 in `tango-core/migrations.lock` are unchanged
+from their release hashes.
+
+**Contract version.** `tango_contract_version()` is unchanged - no SQL function
+changed, so the bump rule in `docs/rpc.md` is not triggered.
+
+**Breaking changes.** A channel with no Shorts tab used to exit non-zero and now
+exits 0. The command's arguments and output are otherwise unchanged.
+
 ## v0.2.3 - 2026-12-05
 
 **Changed.** `tango-rs chapters` now reads the chapter markers out of the watch
