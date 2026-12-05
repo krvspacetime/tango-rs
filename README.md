@@ -32,12 +32,12 @@ download media or caption files.
 | Document | Contents |
 | --- | --- |
 | **README.md** (this file) | Install, quick start, commands, using tango-rs in another project, design, limitations |
-| **[docs/setup.md](docs/setup.md)** | Full setup: Rust, PostgreSQL, schema, yt-dlp, `.env`, verification, troubleshooting |
-| **[docs/commands.md](docs/commands.md)** | Every command and flag, what it persists, FTS queries, recipes |
-| **[docs/api.md](docs/api.md)** | The HTTP API: every endpoint, its parameters, and the semantics that are easy to get wrong |
-| **[docs/rpc.md](docs/rpc.md)** | The SQL function contract for querying the database without Rust |
-| **[CHANGELOG.md](CHANGELOG.md)** | Release notes, including migration and contract-version changes |
-| **[tango-core/src/migration/](tango-core/src/migration/)** | Versioned schema migrations, applied by `tango-rs migrate` or `tango-api migrate`, frozen at release by `migrations.lock` |
+| **[docs/setup.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/setup.md)** | Full setup: Rust, PostgreSQL, schema, yt-dlp, `.env`, verification, troubleshooting |
+| **[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md)** | Every command and flag, what it persists, FTS queries, recipes |
+| **[docs/api.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/api.md)** | The HTTP API: every endpoint, its parameters, and the semantics that are easy to get wrong |
+| **[docs/rpc.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/rpc.md)** | The SQL function contract for querying the database without Rust |
+| **[CHANGELOG.md](https://github.com/krvspacetime/tango-rs/blob/main/CHANGELOG.md)** | Release notes, including migration and contract-version changes |
+| **[tango-core/src/migration/](https://github.com/krvspacetime/tango-rs/tree/main/tango-core/src/migration)** | Versioned schema migrations, applied by `tango-rs migrate` or `tango-api migrate`, frozen at release by `migrations.lock` |
 
 ## Requirements
 
@@ -85,6 +85,19 @@ cargo run -- --profile staging migrate
 pointed at different databases — worth knowing when the API and the CLI are on
 dev and staging respectively.
 
+## Install
+
+```powershell
+cargo install tango-rs
+```
+
+That builds the CLI from crates.io. The [GitHub releases](https://github.com/krvspacetime/tango-rs/releases)
+page carries prebuilt `tango-rs` and `tango-api` binaries for Windows, Linux, and
+macOS.
+
+This README writes commands as `cargo run -- ...`, which is what you use inside a
+checkout. With an installed binary, drop that prefix: `tango-rs bootstrap`.
+
 ## Quick start
 
 ### 1. `tango-rs bootstrap`
@@ -99,7 +112,7 @@ It writes a `.env` if there is not one, connects, applies the schema, and then
 reports every layer through `doctor`. It deliberately does not create a database
 or a role — that needs a superuser this tool does not have — and prints the SQL
 to run when the connection fails. See
-[docs/setup.md](docs/setup.md#1a-tango-rs-bootstrap).
+[docs/setup.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/setup.md#1a-tango-rs-bootstrap).
 
 ### 2. PostgreSQL
 
@@ -184,7 +197,7 @@ so a global yt-dlp install must be referenced explicitly.
 **Pointing at a different database** — Aiven, Neon, Supabase, anything managed:
 paste the URL the provider gave you, including its `?sslmode=require`, then run
 `cargo run -- migrate`. Walkthrough in
-[docs/setup.md](docs/setup.md#24-managed-postgresql-aiven-neon-supabase-rds-fly).
+[docs/setup.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/setup.md#24-managed-postgresql-aiven-neon-supabase-rds-fly).
 
 Configuration loads *before* CLI parsing, so a valid `.env` is needed even for
 `--help`.
@@ -215,7 +228,7 @@ ORDER BY rank DESC;
 
 A non-empty result means the whole stack is wired correctly. A more complete
 verification checklist, including connectivity tests and layered failure
-isolation, is in [docs/setup.md](docs/setup.md#verifying-the-installation).
+isolation, is in [docs/setup.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/setup.md#verifying-the-installation).
 
 ## Commands
 
@@ -243,7 +256,7 @@ cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 10
 The two cover different ground. The Data API is the practical choice for a
 first full harvest; yt-dlp handles incremental refreshes and takes over when
 the daily quota is spent. The full comparison is in
-[docs/commands.md](docs/commands.md#backends).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#backends).
 
 Each v3 page commits on its own and the resume point is stored on the channel,
 so a run that stops on exhausted quota continues where it left off instead of
@@ -320,16 +333,16 @@ Ctrl+C stops a run rather than killing it: the in-flight yt-dlp call is
 abandoned, the queued writes are drained, `last_full_sync_at` is left alone, and
 the process exits `130`. Re-running the same command continues from what is
 stored. A second Ctrl+C exits immediately. See
-[docs/commands.md](docs/commands.md#stopping-a-run-with-ctrlc).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#stopping-a-run-with-ctrlc).
 
 Harvests are **incremental by default**: a v3 run stops once a page is entirely
 older than `channels.latest_published_at`, and a yt-dlp run skips videos already
 stored — before the extraction, so the 10–17s call is skipped too. Pass `--full`
 to re-fetch everything. See
-[docs/commands.md](docs/commands.md#incremental-is-the-default).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#incremental-is-the-default).
 
 An **existing database** needs a one-time migration before these columns exist —
-see [docs/setup.md](docs/setup.md#3-database-schema).
+see [docs/setup.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/setup.md#3-database-schema).
 
 ### Harvest a playlist
 
@@ -351,7 +364,7 @@ Marks a channel's Shorts. The Data API cannot tell a Short from an ordinary
 upload, so this lists the channel's Shorts tab with yt-dlp — one flat call, not
 one per video — and records the answer. Run it after a harvest. A channel with no
 Shorts tab is a no-op success, not a failed run. See
-[docs/commands.md](docs/commands.md#mark-shorts).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#mark-shorts).
 
 ```powershell
 cargo run -- chapters "@example" --limit 100
@@ -360,7 +373,7 @@ cargo run -- chapters "@example" --limit 100
 Backfills chapter lists for already-harvested videos. The Data API has no chapter
 field, so this is the only pass that can fill them on a v3-harvested corpus. A
 yt-dlp harvest can also store them with `--with-chapters`. See
-[docs/commands.md](docs/commands.md#chapters).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#chapters).
 
 ## Transcripts
 
@@ -380,7 +393,7 @@ whatever the run learns about which languages a video has — including the sign
 download URL for each track — is stored, so a later run does not pay for
 discovery again. A request that cannot be satisfied stays unresolved rather than
 being quietly filled with a different language. See
-[docs/commands.md](docs/commands.md#transcript).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#transcript).
 
 ## Search
 
@@ -411,7 +424,7 @@ The fuzzy tier matches **whole words** within `pg_trgm.strict_word_similarity_th
 (0.5), so a typo like `spder man` still finds Spider-Man while `podracing` no
 longer matches every video whose title contains the word "Podcast". `--no-fuzzy`
 is still worth it for a precise query. Details in
-[docs/commands.md](docs/commands.md#search).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#search).
 
 ## Diagnose an install
 
@@ -432,7 +445,7 @@ Checks each layer in turn and exits non-zero if anything is broken, so it can
 gate a deploy or a cron job. Read-only, and it never contacts YouTube beyond
 asking yt-dlp for its version. A missing API key is a warning, not a failure,
 because the yt-dlp backend does not need one. See
-[docs/commands.md](docs/commands.md#doctor).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#doctor).
 
 ## The HTTP API
 
@@ -449,7 +462,7 @@ search one calls the same library function the CLI does, so a result ranks
 identically in both. `migrate` is available here too, because the API reads a
 database it does not create and serving a corpus harvested elsewhere should not
 require installing the harvester. Full reference in
-[docs/api.md](docs/api.md).
+[docs/api.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/api.md).
 
 ## Using tango-rs in another project
 
@@ -553,7 +566,7 @@ which is how the two come to disagree.
 The router is generic over the project's state: wrap `tango_api::AppState`,
 implement one `FromRef`, and project handlers can extract their own fields while
 the stock handlers keep working. The complete program is
-[`tango-api/examples/custom_api.rs`](tango-api/examples/custom_api.rs), compiled
+[`tango-api/examples/custom_api.rs`](https://github.com/krvspacetime/tango-rs/blob/main/tango-api/examples/custom_api.rs), compiled
 by the workspace so it cannot rot.
 
 Two rules keep the stock API generic: do not add project endpoints to
@@ -602,7 +615,7 @@ The release checklist is short, and one item is not optional:
    new migration may still change; editing one already in the lock will fail the
    test.
 4. Bump the contract version if the SQL surface changed (see
-   [docs/rpc.md](docs/rpc.md)).
+   [docs/rpc.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/rpc.md)).
 5. Tag `v<version>` with an annotated message listing migrations added, the
    contract version, and breaking changes. Push the branch first, then the tag:
    the tag runs `.github/workflows/release.yml`, which builds the Windows
@@ -681,7 +694,7 @@ searchable field, so PostgreSQL keeps them current on every write and tango-rs
 never updates them directly. GIN indexes on each are created by the schema. One
 vector per field rather than a single weighted one because a search has to be
 able to say *which* field it should read — see
-[docs/commands.md](docs/commands.md#which-text-a-search-reads).
+[docs/commands.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/commands.md#which-text-a-search-reads).
 
 Two caveats on data fidelity, both current behaviour rather than misconfiguration:
 
@@ -749,14 +762,12 @@ Beyond the status note at the top:
   API is the current answer for a first full harvest.
 - **PostgreSQL integration tests in CI.** Upserts, the search functions, and the
   migrations are not exercised by the offline suite yet.
-- **Linux and macOS release binaries.** The release workflow currently builds
-  Windows only.
 - **Posts and community tabs.** yt-dlp can list them; tango-rs does not model
   them, and no roadmap date is set.
 
 ## License
 
 MIT OR Apache-2.0, at your option. The full texts are in
-[`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE), at the
+[`LICENSE-MIT`](https://github.com/krvspacetime/tango-rs/blob/main/LICENSE-MIT) and [`LICENSE-APACHE`](https://github.com/krvspacetime/tango-rs/blob/main/LICENSE-APACHE), at the
 repository root and beside each crate so a published package carries the text
 it names.

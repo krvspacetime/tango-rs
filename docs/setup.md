@@ -39,6 +39,14 @@ cargo --version
 
 If the build fails with an edition-related error, `rustup update` will fix it.
 
+If you are not working in a checkout, install the released binary instead:
+
+```powershell
+cargo install tango-rs
+```
+
+The examples below use `cargo run --`; with an installed binary, drop that prefix.
+
 ## 1a. `tango-rs bootstrap`
 
 Once the toolchain is there, this is the whole setup:

@@ -16,7 +16,7 @@ so it cannot drift without failing the build.
 | `src/main.rs` | Wrap the stock `AppState`, implement one `FromRef`, merge your routes into `tango_api::router()`, serve, and run the project's own migrations |
 | `migrations/0001_project_notes.sql` | A side table that references `videos` without changing it |
 | `.env.example` | The project's database, one per project |
-| `Cargo.toml` | Path dependencies on `tango-api` and `tango-core`, ready to become a git tag |
+| `Cargo.toml` | Path dependencies on `tango-api` and `tango-core`, ready to become published versions |
 
 The rules behind it are in the tango-rs README, under "Using tango-rs in
 another project". The short version:
@@ -42,18 +42,18 @@ another project". The short version:
 3. Install the tool and run the schema, in order:
 
    ```powershell
-   cargo install --path <tango-rs>          # the tango-rs binary, once
+   cargo install tango-rs                   # the tango-rs binary, once
    tango-rs migrate                         # the tango-owned tables
    cargo run -- migrate                     # your own table
    cargo run                                # serve: stock routes + /notes
    ```
 
-4. Point the path dependencies at a released tag when the project no longer
+4. Point the path dependencies at released versions when the project no longer
    lives next to the checkout:
 
    ```toml
-   tango-api  = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" }
-   tango-core = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" }
+   tango-api  = "0.3"
+   tango-core = "0.3"
    ```
 
 ## Endpoints added here

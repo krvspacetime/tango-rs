@@ -10,6 +10,8 @@ homepage.workspace = true
 # and collide with the file already here, which cargo warns about.
 readme = "README.md"
 description = "Read-only HTTP API over the database tango-rs writes"
+keywords = ["youtube", "axum", "http-api", "postgresql", "search"]
+categories = ["web-programming", "database"]
 
 [dependencies]
 # The stable schema/search crate, for the three things every consumer must

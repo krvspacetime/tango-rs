@@ -10,11 +10,11 @@ publish = false
 # inherit from. It is a member of the tango-rs workspace only so that
 # `cargo check --workspace` compiles it; that is a convenience, not a dependency.
 #
-# Replace the two path dependencies with a git tag once the project stops living
-# next to the tool (see the README in this directory):
+# Replace the two path dependencies with published versions (or a git tag) once
+# the project stops living next to the tool (see the README in this directory):
 #
-#   tango-api  = { git = "<repo-url>", tag = "v0.1.0" }
-#   tango-core = { git = "<repo-url>", tag = "v0.1.0" }
+#   tango-api  = "0.3"
+#   tango-core = "0.3"
 
 [dependencies]
 # Serving HTTP next to the stock routes. Depends on tango-core itself, so a

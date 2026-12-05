@@ -17,8 +17,10 @@ cargo run -- migrate --status   # list every migration and which are applied
 database it does not create. Serving a corpus harvested elsewhere is a reasonable
 thing to want, and it should not require installing the thing that wrote it.
 
-**The API reference lives in [docs/api.md](docs/api.md).** Endpoints, query
-parameters, response shapes and the semantics that are easy to get wrong.
+**The API reference lives in
+[docs/api.md](https://github.com/krvspacetime/tango-rs/blob/main/docs/api.md).**
+Endpoints, query parameters, response shapes and the semantics that are easy to
+get wrong.
 
 ## What is shared with the harvester, and what is not
 

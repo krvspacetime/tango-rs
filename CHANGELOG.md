@@ -5,7 +5,7 @@ tag. The contract that makes an upgrade safe is in
 [the README](README.md#using-tango-rs-in-another-project); the SQL surface and
 its version are in [docs/rpc.md](docs/rpc.md).
 
-## Unreleased
+## v0.3.0 - 2026-12-05
 
 **Added.** `GET /videos/{id}/chapters` accepts `page` and `page_size` (default
 200, max 500) and returns `total`, `page`, `page_size`, and `pages` alongside the

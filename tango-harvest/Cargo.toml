@@ -5,8 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-readme.workspace = true
+readme = "README.md"
 description = "YouTube harvesting pipelines over the tango-core schema"
+keywords = ["youtube", "yt-dlp", "harvest", "metadata", "postgresql"]
+categories = ["web-programming", "database"]
 
 [dependencies]
 # The schema, entities, migrations and search contract. The dependency is
