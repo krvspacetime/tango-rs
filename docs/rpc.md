@@ -366,7 +366,7 @@ clear failure instead of as different results.
 | | |
 | --- | --- |
 | [api.md](api.md) | the HTTP view over these functions |
-| [projects.md](projects.md) | depending on the crates from another project, and how released migrations stay frozen |
+| [Using tango-rs in another project](../README.md#using-tango-rs-in-another-project) | depending on the crates from another project, and how released migrations stay frozen |
 | [commands.md](commands.md#transcript) | how transcripts are fetched and stored, and the `search-transcripts` command |
 | [setup.md](setup.md) | applying the schema |
 | `tango-core/src/migration/sql/` | the definitions themselves, and the reasoning in their comments |

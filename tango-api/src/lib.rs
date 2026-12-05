@@ -30,8 +30,9 @@
 //!     .with_state(project_state);
 //! ```
 //!
-//! `docs/projects.md` has the full workflow; `examples/custom_api.rs` is the
-//! same program, compiled by this workspace so the documentation cannot rot.
+//! The README's "Using tango-rs in another project" section has the full
+//! workflow; `examples/custom_api.rs` is the same program, compiled by this
+//! workspace so the documentation cannot rot.
 
 pub mod config;
 pub mod db;

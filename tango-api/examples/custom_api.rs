@@ -1,10 +1,10 @@
 //! A project's own endpoints next to the stock ones, end to end.
 //!
-//! This is the shape `docs/projects.md` describes, as a program this workspace
-//! compiles: depend on `tango-api` as a library, build the stock `AppState`
-//! from the shared configuration, merge your own routes into `router()`, and
-//! serve it. A downstream project replaces `users_router` with its real
-//! endpoints; nothing else changes.
+//! This is the shape the README's "Using tango-rs in another project" section
+//! describes, as a program this workspace compiles: depend on `tango-api` as a
+//! library, build the stock `AppState` from the shared configuration, merge
+//! your own routes into `router()`, and serve it. A downstream project
+//! replaces `users_router` with its real endpoints; nothing else changes.
 //!
 //! Run it against a database that `tango-rs migrate` has set up, the same way
 //! as the stock binary:

@@ -23,8 +23,8 @@
 //!    references `videos`, but the project's own migration is its own, applied
 //!    by its own command - never an `ALTER` on a tango table.
 //!
-//! `docs/projects.md` in the tango-rs repository is the long form. This is the
-//! compiled version of it.
+//! The long form is in the tango-rs README ("Using tango-rs in another
+//! project"). This is the compiled version of it.
 
 use std::sync::Arc;
 

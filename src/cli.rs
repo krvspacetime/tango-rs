@@ -463,9 +463,9 @@ pub struct ChannelCommand {
     pub exclude: Vec<String>,
 
     #[argh(switch)]
-    /// skip videos already present in the database. use this to resume an
-    /// interrupted harvest; omit it for incremental refreshes, which need to
-    /// re-fetch to pick up changed view counts.
+    /// skip videos already present in the database. this is the explicit
+    /// spelling of the default; use it to resume an interrupted harvest.
+    /// pass --full to re-fetch everything instead.
     pub skip_existing: bool,
 
     #[argh(switch)]

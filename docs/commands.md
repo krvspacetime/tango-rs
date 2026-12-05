@@ -3,8 +3,8 @@
 Complete reference for the `tango-rs` CLI: every flag, what it does, what it
 actually does in practice, and the rough edges attached to each.
 
-For installation and configuration see [setup.md](setup.md). For the gap list
-see [todo.md](todo.md).
+For installation and configuration see [setup.md](setup.md). For the design and
+limitations see the [README](../README.md).
 
 ## Contents
 
@@ -13,6 +13,7 @@ see [todo.md](todo.md).
 - [video](#video)
 - [playlist](#playlist)
 - [channel](#channel)
+- [categorize (Mark Shorts)](#mark-shorts)
 - [search](#search)
 - [search-transcripts](#search-transcripts)
 - [status](#status)
@@ -29,11 +30,11 @@ see [todo.md](todo.md).
 ## Shape
 
 ```text
-tango-rs [--backend <backend>] <video|playlist|channel> <url> [options]
+tango-rs [--backend <backend>] [--timeout <seconds>] [--profile <name>] <command> [options]
 ```
 
-The subcommand is required and positional. The URL is the first positional
-argument of the subcommand.
+The subcommand is required and positional. The URL — or the query, for the
+search commands — is the first positional argument of the subcommand.
 
 Throughout this document, commands are written as `cargo run -- ...`. Drop that
 prefix when using a release binary:
@@ -47,8 +48,9 @@ cargo build --release
 
 | Option | Values | Default | Notes |
 | --- | --- | --- | --- |
-| `--timeout <s>` | `120` | Ceiling on any single yt-dlp invocation. Also `YTDL_TIMEOUT`. Raise it for a very large channel tab, whose listing can outlast the default and fails the whole run. |
+| `--timeout <s>` | integer | `120` | Ceiling on any single yt-dlp invocation. Also `YTDL_TIMEOUT`. Raise it for a very large channel tab, whose listing can outlast the default and fails the whole run. |
 | `--backend` | `ytdlp`, `yt-dlp`, `v3`, `youtube-v3` | `ytdlp` | `v3` needs `YOUTUBE_API_KEY` and is implemented for channel harvests only. See [Backends](#backends). |
+| `--profile <name>` | any name | none | Resolves `DB_URL_<PROFILE>` (uppercased). Picks which database a command talks to; it does not copy data. See [Profiles and environments](../README.md#profiles-and-environments). |
 | `--help`, `help` | — | — | Requires a valid `.env` to be present. See [setup.md](setup.md#53-startup-ordering-gotcha). |
 
 `--backend ytdlp` and `--backend yt-dlp` are equivalent, matched
@@ -239,23 +241,27 @@ Extracts a channel tab, and optionally its playlists and their videos.
 tango-rs channel <url> [--limit <n>] [--tab <tab>]... [--all-tabs]
                  [--collect-playlists] [--playlist-limit <n>]
                  [--collect-videos] [--video-limit <n>]
-                 [--output <path>]
+                 [--full] [--include <phrase>]... [--exclude <phrase>]...
+                 [--with-chapters] [--output <path>]
 ```
 
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `<url>` | positional | — | Handle, `/channel/UC…`, `/c/…`, or `/user/…`. |
-| `--limit` | integer | none | Caps the run. Omitted, the tab is harvested to the end. Passed to yt-dlp as `--playlist-end` and used to truncate. **Applies per tab.** |
-| `--tab` | string, repeatable | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeat for several. |
-| `--all-tabs` | switch | off | `videos`, `shorts`, `live`, `playlists` in one run. |
+| `--limit` | integer | none | Hard cap when given. Omitted, the tab is harvested to the end. **Per tab.** `ytdlp` passes it as `--playlist-end`; `v3` stops at this count and requests 50 per page. |
+| `--tab` | string, repeatable | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeat for several. `ytdlp` only; `v3` warns and ignores it. |
+| `--all-tabs` | switch | off | All four tabs in one run. `ytdlp` only. |
 | `--collect-playlists` | switch | off | Equivalent to adding `playlists` to the tab list. |
 | `--playlist-limit` | integer | none | Caps playlists discovered. Omitted, all of them are. |
-| `--collect-videos` | switch | off | Collects videos from each discovered playlist. |
+| `--collect-videos` | switch | off | Collects videos from each discovered playlist. `v3` saves the playlist rows but not their videos. |
 | `--video-limit` | integer | none | Caps videos per playlist. Omitted, every member is harvested. |
-| `--skip-existing` | switch | off | Skip videos already in the database. For resuming an interrupted harvest. |
-| `--skip-channel-refresh` | switch | off | Skip the `/about` fetch that fills in channel metadata. |
-| `--output` | path | none | Opt-in. Per-tab files when several tabs are harvested. |
-| `--with-chapters` | switch | off | Also store chapters for the videos this run harvests. The payload already carries them. |
+| `--skip-existing` | switch | off | Explicit spelling of the default: skip videos already stored. `v3` ignores it in favour of its page token. |
+| `--full` | switch | off | Re-fetch everything, ignoring the incremental boundary. See [Incremental is the default](#incremental-is-the-default). |
+| `--include <phrase>` | string, repeatable | — | Keep only videos whose title contains this. |
+| `--exclude <phrase>` | string, repeatable | — | Drop videos whose title contains this. Applied after `--include`. |
+| `--skip-channel-refresh` | switch | off | Skip the `/about` fetch that fills in channel metadata. `v3` needs the lookup for `uploads_playlist_id` and warns. |
+| `--with-chapters` | switch | off | Also store chapters for the videos this run harvests. The payload already carries them. `ytdlp` only; `v3` warns and ignores it. |
+| `--output` | path | none | Opt-in. Per-tab files when several tabs are harvested. `ytdlp` only; a `v3` run writes no snapshot. |
 
 ```powershell
 # The whole uploads tab - no --limit means no cap.
@@ -277,20 +283,6 @@ cargo run -- channel "https://www.youtube.com/@example" `
 # The same channel through the Data API.
 cargo run -- --backend v3 channel "@example" --limit 500
 ```
-
-| Option | Default | Notes |
-| --- | --- | --- |
-| `--limit` | none | Hard cap when given. **Per tab.** Used as `--playlist-end` by `ytdlp`; as a stopping count by `v3`, which always requests 50. |
-| `--tab` | `videos` | `videos`, `shorts`, `live`, `playlists`. Repeatable. `ytdlp` only. |
-| `--all-tabs` | off | All four tabs in one run. `ytdlp` only. |
-| `--collect-playlists` | off | Equivalent to adding `playlists` to the tab list |
-| `--playlist-limit` | none | |
-| `--collect-videos` | off | Videos per discovered playlist |
-| `--video-limit` | none | |
-| `--skip-existing` | off | Resume mode: skip videos already stored |
-| `--skip-channel-refresh` | off | Skip the `/about` metadata fetch |
-| `--output` | none | Opt-in. Per-tab files when several tabs are harvested. |
-| `--with-chapters` | off | Also store chapters. `ytdlp` only; `v3` warns and ignores it. |
 
 The `v3` backend accepts anything the Data API can resolve: a `UC…` id, an
 `@handle` with or without the `@`, or a full channel URL. A truncated `UC…` id is
@@ -393,12 +385,35 @@ were not reached.
 cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 500 --skip-existing
 ```
 
-Omit it for an incremental refresh, which needs to re-fetch to pick up changed
-view counts:
+`--skip-existing` is the explicit spelling of the default: harvests skip videos
+already stored, so re-running after a crash costs only the videos that were not
+reached. `--full` is what re-fetches everything, picking up changed view counts.
 
 ```powershell
-cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 500
+cargo run -- channel "https://www.youtube.com/@example" --all-tabs --limit 500 --skip-existing
+cargo run -- channel "https://www.youtube.com/@example" --all-tabs --full
 ```
+
+### Incremental is the default
+
+A re-harvest does not re-walk the whole channel. The uploads playlist is ordered
+newest first, so a v3 run stops as soon as a page is entirely at or below
+`channels.latest_published_at`; a yt-dlp run skips videos already stored, which
+also skips the 10–17s extraction that would have fetched them. Pass `--full` to
+re-fetch everything.
+
+Measured on a 536-video channel:
+
+| | pages | time |
+| --- | --- | --- |
+| incremental, caught up | 1 | **2.9s** |
+| `--full` | 11 | 2m31s |
+
+The boundary is only armed when the previous run actually reached the end of the
+channel, which is why `last_full_sync_at` matters. A run stopped by `--limit`
+records a waterline at the top of the gap it left; trusting that would skip
+straight over the missing videos and report a truncated channel as complete. So a
+truncated run leaves the boundary disarmed and the next one walks the lot.
 
 ### Knowing when a channel is complete
 
@@ -471,7 +486,7 @@ cargo run -- categorize "@veritasium"
 
 ```
 [categorize] listing the Shorts tab for https://www.youtube.com/@veritasium
-[phase1] listing channel: https://www.youtube.com/@veritasium/shorts (limit=1000000)
+[phase1] listing channel: https://www.youtube.com/@veritasium/shorts (no limit)
 [phase1] finished listing in 9.24s. Found 87 entries
 [summary] @veritasium: 87 Shorts listed, 8 already harvested, 8 newly marked as shorts (10.6s)
 ```
@@ -489,13 +504,17 @@ silently skipped:
 first, then run this again.
 ```
 
-If nothing matched, the command exits non-zero rather than reporting success.
+A channel with no Shorts tab — or an empty one — is a no-op success: one summary
+line and exit 0. That is the normal case for a channel that has never posted a
+Short, and it lets a caller run `categorize` across every harvested channel
+without special-casing them. A real listing failure (a consent wall, a network
+error) still fails.
 
 It is deliberately **not** something a harvest triggers. A `--backend v3` run
 that silently shelled out to yt-dlp would make the backend choice a lie, hide a
 network cost, and surprise anyone running v3 precisely to avoid yt-dlp.
 
-### Resuming an interrupted harvest
+### Resuming an interrupted v3 harvest
 
 Each page of a v3 harvest commits on its own, and the page token to continue
 from is stored on the channel **after** that page is written. A run that stops
@@ -584,12 +603,8 @@ cargo run -- search "spider web"
 [        fts:title]  0.993  video     Is spider web really stronger than steel?
                  »spider« »web« really stronger than steel
                  2026-08-02  wt4p2oalmRY
-[ transcript:transcript]  0.178  transcript  Heating A Ball Just By Squeezing It
-                 circle. This is because Io, Europa, and Ganymede are all in
-                 »orbital« »resonance«. Each time Ganymede completes one
-                 at 00:07  https://www.youtube.com/watch?v=hPoJWjJ9Ao8&t=7s
 
-2 result(s)
+1 result(s)
 ```
 
 The bracket is `matched_by:matched_field` — the mode and the field it matched
@@ -625,10 +640,9 @@ cargo run -- search "nintendo" --in tags
 cargo run -- search "web slingin" --substring --in description
 ```
 
-`desc`, `tag` and `transcripts` are accepted spellings, and a repeated field is
-collapsed. An unknown field is **refused**, not ignored: a misspelled field that
-quietly narrowed the search would be indistinguishable from a query that
-matched nothing.
+`desc` and `tag` are accepted spellings, and a repeated field is collapsed. An
+unknown field is **refused**, not ignored: a misspelled field that quietly
+narrowed the search would be indistinguishable from a query that matched nothing.
 
 `transcript` is not a field. It was, until migration 0020, and leaving it
 reachable made a result depend on which videos happened to have been fetched.
@@ -910,14 +924,14 @@ cargo run -- --profile staging bootstrap
 [bootstrap] configuration: /home/you/tango/.env
 [bootstrap] default database
 [bootstrap] database: connected
-[bootstrap] schema: applying 18 migration(s)
+[bootstrap] schema: applying 27 migration(s)
   - m20260101_000001_create_schema
   ...
 [bootstrap] schema: up to date
 
   ok     yt-dlp    2026.08.19
   ok     database  connected
-  ok     schema    18 migrations applied
+  ok     schema    27 migrations applied
   ok     data      database is empty - run a harvest
   ok     search    search_content is callable
 ```
@@ -975,7 +989,7 @@ cargo run -- doctor
   ok     yt-dlp    2026.06.09
   ok     api key   set
   ok     database  connected
-  ok     schema    6 migrations applied
+  ok     schema    27 migrations applied
   ok     data      110 videos, 1 playlists, 1 channels
   ok     search    search_content is callable
 ```
@@ -1047,10 +1061,8 @@ cargo run -- transcript "@veritasium" --limit 5 --dry-run
 | `--source` | `manual_then_auto` | `manual_only`, `auto_only`, `manual_then_auto`, `auto_then_manual` |
 | `--match-mode` | `regional` | `exact` will not match an `en` request with an `en-GB` track |
 | `--skip-existing` | off | Resume: skip videos already stored |
-| `--full` | off | Re-fetch everything; harvests are incremental by default |
 | `--include <phrase>` | — | Repeatable. Keep only videos whose **title** contains this, case-insensitive |
 | `--exclude <phrase>` | — | Repeatable. Drop videos whose title contains this. Applied after `--include` |
-| `--full` | off | Harvests are **incremental by default**. See below. |
 | `--dry-run` | off | Report what would be fetched, from stored availability only. Contacts neither YouTube nor the database for writes. |
 
 Its own command rather than part of a harvest, for the same reason `categorize`
@@ -1103,31 +1115,6 @@ with yt-dlp have one.
    request stays unresolved; no substitute is invented, and the run prints the
    tracks that were on offer.
 4. **Fetches over HTTP, parses, stores.**
-
-### Incremental is the default
-
-A re-harvest does not re-walk the whole channel. The uploads playlist is ordered
-newest first, so a v3 run stops as soon as a page is entirely at or below
-`channels.latest_published_at`; a yt-dlp run skips videos already stored, which
-also skips the 10–17s extraction that would have fetched them. Pass `--full` to
-re-fetch everything.
-
-Measured on a 536-video channel:
-
-| | pages | time |
-| --- | --- | --- |
-| incremental, caught up | 1 | **2.9s** |
-| `--full` | 11 | 2m31s |
-
-The boundary is only armed when the previous run actually reached the end of the
-channel, which is why `last_full_sync_at` matters. A run stopped by `--limit`
-records a waterline at the top of the gap it left; trusting that would skip
-straight over the missing videos and report a truncated channel as complete. So a
-truncated run leaves the boundary disarmed and the next one walks the lot.
-
-The transcript command is incremental by construction already: it selects
-videos that have no stored transcript, and skips any the Data API said have no
-captions.
 
 The yt-dlp payload already carries a signed `timedtext` URL for every WebVTT
 track, so downloading the file is a plain `GET` — there is no need to invoke
@@ -1340,7 +1327,7 @@ if ($out -match "0 failed" -eq $false) { Write-Error "harvest had failures" }
 cargo run -- video "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 ```
 
-**Harvest a channel's uploads tab** (works today):
+**Harvest a channel's uploads tab**:
 
 ```powershell
 cargo run -- channel "https://www.youtube.com/@example" --limit 20

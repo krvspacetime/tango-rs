@@ -385,4 +385,5 @@ The router is generic over the project's state: the project wraps
 lets the stock handlers keep extracting `State<Arc<AppState>>` while project
 handlers extract their own fields. The compiled example is
 [`tango-api/examples/custom_api.rs`](../tango-api/examples/custom_api.rs) and
-the workflow around it is in [projects.md](projects.md).
+the workflow around it is in
+[Using tango-rs in another project](../README.md#using-tango-rs-in-another-project).

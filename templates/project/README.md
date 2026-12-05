@@ -18,8 +18,8 @@ so it cannot drift without failing the build.
 | `.env.example` | The project's database, one per project |
 | `Cargo.toml` | Path dependencies on `tango-api` and `tango-core`, ready to become a git tag |
 
-The rules behind it are in `docs/projects.md` in the tango-rs repository. The
-short version:
+The rules behind it are in the tango-rs README, under "Using tango-rs in
+another project". The short version:
 
 - **Your tables are yours.** tango-rs owns `channels`, `videos`, `playlists`,
   `playlist_videos`, `video_transcripts`, `video_transcript_documents` and
@@ -52,8 +52,8 @@ short version:
    lives next to the checkout:
 
    ```toml
-   tango-api  = { git = "<repo-url>", tag = "v0.1.0" }
-   tango-core = { git = "<repo-url>", tag = "v0.1.0" }
+   tango-api  = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" }
+   tango-core = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" }
    ```
 
 ## Endpoints added here

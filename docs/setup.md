@@ -2,13 +2,6 @@
 
 Everything needed to get `tango-rs` from a clean clone to a working harvest.
 
-> **Read this first:** the project does **not** currently run end to end for
-> channels. `video` and `channel --limit N` (videos tab) work. `playlist` and
-> `channel --collect-playlists` are broken by a known bug — see
-> [Known blockers](#known-blockers-that-stop-an-end-to-end-channel-harvest).
-> Setup below gets you to a state where the working commands run; it does not
-> fix those bugs.
-
 ## Contents
 
 - [Requirements](#requirements)
@@ -28,12 +21,13 @@ Everything needed to get `tango-rs` from a clean clone to a working harvest.
 | Requirement | Version used in testing | Notes |
 | --- | --- | --- |
 | Rust | edition 2024 toolchain | `edition = "2024"` in `Cargo.toml`, so you need a toolchain from Rust 1.85 onwards |
-| PostgreSQL | 18.x | Any currently supported release should work; only standard SQL plus `tsvector`/`GIN` is used |
+| PostgreSQL | 18.x | Any currently supported release should work; the schema needs `tsvector`/`GIN` and the `pg_trgm` extension, which the search migration enables |
 | yt-dlp | 2026.06.09 | Must be recent — see [yt-dlp](#4-yt-dlp) |
 | `psql` client | bundled with PostgreSQL 18 | Not required by the app itself, only for setup and querying |
 
-Network access to YouTube is required at run time. tango-rs does not use the
-YouTube Data API, so no API key is needed.
+Network access to YouTube is required at run time. The default yt-dlp backend
+does not use the YouTube Data API and needs no API key; `--backend v3` does, via
+`YOUTUBE_API_KEY`.
 
 ## 1. Rust toolchain
 
@@ -177,16 +171,21 @@ cargo run -- migrate
 ```
 
 ```
-[migrate] applying 3 migration(s):
+[migrate] applying 27 migration(s):
   - m20260101_000001_create_schema
   - m20260101_000002_channel_metadata_and_source_tab
-  - m20260101_000003_duration_seconds
+  ...
+  - m20260101_000027_video_chapters
 [migrate] done
 ```
 
 Each migration runs in its own transaction on PostgreSQL, so a failure leaves
 the database as it was rather than half migrated. Re-running is safe: applied
 migrations are recorded in `seaql_migrations` and skipped.
+
+The search migrations run `CREATE EXTENSION IF NOT EXISTS pg_trgm`. `pg_trgm` is
+a trusted extension on PostgreSQL 13+, so the database owner can enable it; on a
+managed provider that restricts extensions, enable it before running `migrate`.
 
 ### 3.3 Check the state
 
@@ -198,6 +197,8 @@ cargo run -- migrate --status
  applied  m20260101_000001_create_schema
  applied  m20260101_000002_channel_metadata_and_source_tab
  applied  m20260101_000003_duration_seconds
+ ...
+ applied  m20260101_000027_video_chapters
 
 schema is up to date
 ```
@@ -210,11 +211,11 @@ schema is up to date
 psql "postgresql://tango:replace-this-password@localhost:5432/tango" -c "\dt"
 ```
 
-Expect six tables plus `seaql_migrations`:
+Expect the corpus tables plus `seaql_migrations`:
 
 ```text
-channels, playlist_videos, playlists, video_transcript_documents,
-video_transcripts, videos, seaql_migrations
+channels, playlist_videos, playlists, video_chapters,
+video_transcript_documents, video_transcripts, videos, seaql_migrations
 ```
 
 Confirm the full-text-search columns and indexes exist:
@@ -259,10 +260,9 @@ fail.
 
 ### 3.7 Existing databases
 
-Running `migrate` against a database that was built by hand from the old
-`docs/initial_schema.sql` adopts it: the existing tables satisfy the
-`IF NOT EXISTS` guards, so every migration is recorded as applied and no data is
-touched.
+Running `migrate` against a database built by an older release adopts it: the
+existing tables satisfy the `IF NOT EXISTS` guards, so the migrations already
+reflected there are recorded as applied and no data is touched.
 
 ### 3.8 Changing the schema
 
@@ -358,8 +358,9 @@ YTDLP_PATH=yt-dlp.exe
 | `YTDLP_PATH` | no | `yt-dlp.exe` in the current directory | Absolute, or relative to the **current working directory**, not the executable's location. |
 | `YOUTUBE_API_KEY` | only for `--backend v3` | — | Data API key. Not needed for the yt-dlp backend. |
 
-`DB_URL` is the only database setting. A profile adds one more — see
-[Profiles](#profiles). The individual settings that used to assemble a URL are
+`DB_URL` is the only database setting. A profile adds one more - see
+[Profiles and environments](../README.md#profiles-and-environments). The
+individual settings that used to assemble a URL are
 gone; the reasoning is in [2.4](#24-managed-postgresql-aiven-neon-supabase-rds-fly).
 
 ### 5.3 Startup ordering gotcha
@@ -389,25 +390,46 @@ cargo build
 cargo run -- --help
 ```
 
-`cargo check` is the faster loop while editing. A clean build currently emits
-warnings (unused imports, dead code, an invalid `cls` dependency); they are not
-errors.
+`cargo check` is the faster loop while editing. A clean build may emit the
+`async_fn_in_trait` lint from the backend trait; it is a warning, not an error.
 
 Expected help output:
 
 ```text
-Usage: tango-rs.exe [--backend <backend>] <command> [<args>]
+Usage: tango-rs.exe [--backend <backend>] [--timeout <timeout>] [--profile <profile>] <command> [<args>]
 
 Tango: A lightweight YouTube metadata harvesting tool.
 
 Options:
   --backend         backend engine to use: 'ytdlp' or 'v3' (default: ytdlp).
+  --timeout         seconds any single yt-dlp invocation may take. default 120,
+                    or YTDL_TIMEOUT. raise it for a very large channel tab,
+                    where listing thousands of entries can outlast the default
+                    and fails the whole run.
+  --profile         database profile, by name. resolves to the DB_URL_<PROFILE>
+                    environment variable, e.g. --profile staging reads
+                    DB_URL_STAGING. with no profile, DB_URL or the individual
+                    DB_* settings are used. picks which database a command talks
+                    to; it does not copy data between databases.
   --help, help      display usage information
 
 Commands:
   video             Extract metadata for a single video.
   playlist          Extract metadata for a specific playlist.
   channel           Extract metadata for a channel.
+  bootstrap         Get from nothing to a working database.
+  migrate           Apply, inspect, or revert database schema migrations.
+  categorize        Mark a channel's Shorts, which only yt-dlp can identify.
+  search            Search harvested videos and playlists.
+  search-transcripts
+                    Search what was said, and where: one hit per utterance, with
+                    a position.
+  doctor            Check that this install works, layer by layer.
+  transcript        Fetch and index transcripts for a channel's harvested
+                    videos.
+  chapters          Fetch chapter lists for a channel's harvested videos, via
+                    yt-dlp.
+  status            What is in the database, and what is still missing.
 ```
 
 ## Verifying the installation
@@ -471,70 +493,14 @@ FROM videos v JOIN channels c ON c.id = v.channel_id
 GROUP BY c.title;
 ```
 
-Note that `channels` rows will have `NULL` in every statistic column. That is
-current behaviour, not a broken install — see [todo.md](todo.md).
+Note that a channel harvested only through yt-dlp will have `NULL` in
+`video_count`, lifetime `view_count`, and `hidden_subscriber_count`; the Data API
+backend fills those. That is a backend limitation, not a broken install.
 
-## Known blockers that stop an end-to-end channel harvest
-
-These are code bugs, not setup problems. They are listed here so the symptoms
-are not mistaken for a misconfiguration.
-
-### `--ies` means `--use-extractors`, not `--ignore-errors`
-
-`tango-harvest/src/services/youtube/ytdlp.rs` passes `--ies youtube` in
-`extract_playlist_metadata`. `--ies` is yt-dlp's alias for
-`--use-extractors`, so this **restricts extraction to the `youtube` extractor
-only** — it is not a synonym for `--ignore-errors` as the code appears to assume.
-
-Playlist and channel URLs are served by the `youtube:tab` extractor, which the
-restriction excludes. Every playlist fetch therefore fails with:
-
-```text
-ERROR: No suitable extractor found for URL https://www.youtube.com/playlist?list=...
-Error: invalid type: null, expected struct PlaylistDetail at line 1 column 4
-```
-
-The other three call sites already pass `--ies "youtube:tab,youtube"` and are
-unaffected. The fix is to make the playlist call site match them.
-
-This blocks `playlist` entirely and blocks `channel --collect-playlists`
-entirely, which is what makes the "harvest a whole channel" goal unreachable.
-
-### A null response is reported as a deserialization error
-
-When yt-dlp fails, it prints the real reason to stderr and emits `null` on
-stdout. The backend reads the first non-empty stdout line and hands it to serde,
-so the user sees `invalid type: null, expected struct PlaylistDetail` instead of
-the actual cause. The child exit status is never checked. Capturing stderr and
-surfacing it would make the next class of failure obvious.
-
-### Playlist ids from the tab listing: withdrawn, this was never a bug
-
-This section previously claimed that some channels return unusable 13-character
-playlist ids. That was a misdiagnosis: the check was run with the broken
-`--ies youtube` arguments, so the extractor restriction produced "No suitable
-extractor found" and the id was blamed for it.
-
-With the corrected `--ies "youtube:tab,youtube"`, the ids that prompted this
-(`@KylesStreamDump` → `PLXfqJgR76_aM`) extract without difficulty. No
-validation or fallback logic is needed.
-
-### (Resolved) Nothing in the app could query FTS
-
-`tango-rs search` now calls the same `search_content` the API does, and
-`--in` chooses which fields it reads. The per-field columns can still be
-queried by hand; see [commands.md](commands.md#search) for the queries.
-
-### A full harvest is slow, not blocked
-
-`cargo run -- channel "@example"` with no `--limit` harvests the tab to the end:
-`--playlist-end` is simply not passed, and yt-dlp enumerates everything. What
-that costs is time — one yt-dlp subprocess per video, sequentially, at roughly
-10-15 seconds each — so a thousand-video channel is a multi-hour run.
-
-Ctrl+C stops such a run cleanly: the current subprocess is abandoned, the queued
-writes are drained, and `last_full_sync_at` is left `NULL`. Re-running the same
-command picks up what is already stored.
+A full harvest is slow: `cargo run -- channel "@example"` with no `--limit`
+enumerates the tab to the end, and yt-dlp extracts one video at a time at roughly
+10-15 seconds each, so a thousand-video channel is a multi-hour run. Ctrl+C stops
+it cleanly and a re-run picks up what is already stored.
 
 ## Routine operations
 
@@ -594,10 +560,10 @@ value and there is nothing in it to get subtly wrong.
 `YTDLP_PATH` is relative and you are not in the repository root, or the
 executable is not there. Use an absolute path, or run from the root.
 
-**`No suitable extractor found for URL https://www.youtube.com/playlist?list=...`**
-This is the `--ies` bug above, not a URL typo and not a stale yt-dlp. A video or
-channel-tab URL failing the same way would be a real extraction problem worth
-investigating with a direct yt-dlp call.
+**`No suitable extractor found for URL ...`**
+yt-dlp could not match the URL to an extractor. Check `--version` and update
+yt-dlp first; if it persists, run the same URL through `yt-dlp --dump-json`
+directly to see whether the problem is the URL or the extraction.
 
 **`error: relation "videos" does not exist`**
 The database is reachable but the schema is not applied. Go to section 3.2.
@@ -607,9 +573,9 @@ Should not happen — the app upserts on conflict. If it does, the database sche
 does not match the entities.
 
 **Foreign key violation on `channel_id`**
-The source record had no channel id, so the code substituted the literal
-`unknown_channel`, but the channel stub was skipped, so no parent row exists to
-point at. A known bug — see [todo.md](todo.md).
+A source record arrived without a channel id, so the code substituted
+`unknown_channel` without a matching stub. Report it with the URL that produced
+it; current harvests normally create the stub first.
 
 **Harvests are very slow**
 Expected. Every video is a separate sequential yt-dlp subprocess, and

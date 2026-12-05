@@ -15,7 +15,7 @@
 # templates/project is a downstream project, kept in the workspace so `cargo
 # check --workspace` compiles it and a change to a library API cannot leave the
 # documented example broken. It is written to be copied out and built on its
-# own; CI checks that too. See docs/projects.md.
+# own; CI checks that too. See the README's project section.
 #
 # A migration that changes a function signature is a change to the platform and
 # every consumer at once, and a workspace is what makes `cargo build --workspace`
@@ -28,7 +28,7 @@ members = ["tango-api", "tango-core", "tango-harvest", "templates/project"]
 # One version, one license, one edition for every crate here. Members opt in with
 # `version.workspace = true` and friends, so a patch release is one edit and a
 # tag rather than four. A minor or major release also moves the versions in
-# `[workspace.dependencies]` below; the checklist in docs/projects.md says why.
+# `[workspace.dependencies]` below; the README's release checklist says why.
 #
 # templates/project deliberately does not: it is copied out of this repository
 # and must build with no workspace to inherit from, so it keeps its own literals.
@@ -57,7 +57,7 @@ readme = "README.md"
 # cargo requires the version to match the path it sits beside, which is why a
 # stale one fails the *build* rather than the publish, and why a minor or major
 # release cannot be a one-line edit even with inheritance: `^0.1.2` accepts
-# 0.1.3 but not 0.2.0. See the release checklist in docs/projects.md.
+# 0.1.3 but not 0.2.0. See the release checklist in the README.
 tango-core = { path = "tango-core", version = "0.2.2" }
 tango-harvest = { path = "tango-harvest", version = "0.2.2" }
 

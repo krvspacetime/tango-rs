@@ -9,7 +9,7 @@
 //!
 //! Migrations that are not in the lock are unreleased: they may still change,
 //! and are locked by `scripts/lock-migrations.ps1 -Update`, which runs at tag
-//! time. The lock is part of the release checklist in `docs/projects.md`.
+//! time. The lock is part of the release checklist in the README.
 //!
 //! CRLF is normalized to LF before hashing, at the byte level and identically
 //! in the PowerShell script: the repository stores LF, the working tree on

@@ -2,8 +2,8 @@
 
 Each entry is the release note a downstream project reads before moving its
 tag. The contract that makes an upgrade safe is in
-[docs/projects.md](docs/projects.md); the SQL surface and its version are in
-[docs/rpc.md](docs/rpc.md).
+[the README](README.md#using-tango-rs-in-another-project); the SQL surface and
+its version are in [docs/rpc.md](docs/rpc.md).
 
 ## v0.2.4 - 2026-12-05
 
@@ -125,7 +125,8 @@ macOS are not built yet. A tag pushed before the workflow existed can be
 backfilled by running the `Release` workflow from `main` with the tag as input.
 
 **Docs.** The README points at the releases page beside the `cargo build`
-instructions, and `docs/projects.md` says what pushing a tag now produces.
+instructions, and the release checklist in the README says what pushing a tag
+now produces.
 
 **Migrations.** None added. The 25 in `tango-core/migrations.lock` (`0001`-`0025`)
 are unchanged.
@@ -147,7 +148,7 @@ empty page. `[workspace.dependencies]` now holds the two internal dependencies
 (`tango-core`, `tango-harvest`) at their path and version; members say
 `tango-core.workspace = true` and take both from one line.
 
-**Changed.** The release checklist in `docs/projects.md` said a version bump is
+**Changed.** The release checklist in the README said a version bump is
 "one edit". That is true for a patch bump and not for a minor or major one: the
 two versions in `[workspace.dependencies]` are `^`-ranges, so they accept
 `0.1.x` but not `0.2.0`, and a stale one fails the build rather than the publish.

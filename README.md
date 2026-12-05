@@ -1,15 +1,16 @@
 # tango-rs
 
-`tango-rs` is an early-stage Rust CLI for harvesting public YouTube **metadata**
-into PostgreSQL. It shells out to [yt-dlp](https://github.com/yt-dlp/yt-dlp),
-normalizes what comes back into a relational model, and keeps PostgreSQL
-full-text-search vectors in sync automatically.
+`tango-rs` is a Rust CLI for harvesting public YouTube **metadata** into
+PostgreSQL. It shells out to [yt-dlp](https://github.com/yt-dlp/yt-dlp) or talks
+to the YouTube Data API, normalizes what comes back into a relational model, and
+keeps PostgreSQL full-text-search vectors in sync automatically.
 
 It is a metadata-ingestion tool, not a downloader. It records video details,
-caption-language availability, playlists, channels, and playlist membership. It
-does not download media or caption files.
+caption availability and transcripts, chapters, playlists, channels, playlist
+membership, and which tab (videos, Shorts, live) a video came from. It does not
+download media or caption files.
 
-> ### Project status: channel harvest and search both work
+> ### Project status
 >
 > **Two backends.** `ytdlp` (default) works for videos, playlists, and every
 > channel tab, and is the only one that can tell a Short from an ordinary
@@ -20,25 +21,22 @@ does not download media or caption files.
 > `playlist_item_id`. It needs `YOUTUBE_API_KEY`.
 >
 > A channel can be fully harvested, the database knows whether a harvest was
-> complete, an interrupted run resumes where it stopped, and
-> `tango-rs search` finds across everything collected.
+> complete, an interrupted run resumes where it stopped, and metadata and
+> transcripts are both searchable.
 >
 > Not yet: automatic fallback to yt-dlp when the daily API quota runs out, and
-> transcript search — that needs transcript harvesting first.
->
-> Full findings, with reproduction steps and a suggested order of work, are in
-> **[docs/todo.md](docs/todo.md)**.
+> concurrent yt-dlp extraction. See [Roadmap](#roadmap).
 
 ## Documentation
 
 | Document | Contents |
 | --- | --- |
+| **README.md** (this file) | Install, quick start, commands, using tango-rs in another project, design, limitations |
 | **[docs/setup.md](docs/setup.md)** | Full setup: Rust, PostgreSQL, schema, yt-dlp, `.env`, verification, troubleshooting |
 | **[docs/commands.md](docs/commands.md)** | Every command and flag, what it persists, FTS queries, recipes |
 | **[docs/api.md](docs/api.md)** | The HTTP API: every endpoint, its parameters, and the semantics that are easy to get wrong |
-| **[docs/projects.md](docs/projects.md)** | Using tango-rs as a dependency in another project: own tables, own endpoints, updating |
-| **[docs/architecture.md](docs/architecture.md)** | Design, layer boundaries, and the Data API v3 discussion |
-| **[docs/todo.md](docs/todo.md)** | Gap analysis, known bugs, roadmap |
+| **[docs/rpc.md](docs/rpc.md)** | The SQL function contract for querying the database without Rust |
+| **[CHANGELOG.md](CHANGELOG.md)** | Release notes, including migration and contract-version changes |
 | **[tango-core/src/migration/](tango-core/src/migration/)** | Versioned schema migrations, applied by `tango-rs migrate` or `tango-api migrate`, frozen at release by `migrations.lock` |
 
 ## Requirements
@@ -48,7 +46,8 @@ does not download media or caption files.
 - **yt-dlp** — must be reasonably current; YouTube changes often
 - **`psql`** — for setup and querying only, not by the app itself
 
-No YouTube API key is needed. This tool uses yt-dlp, not the Data API.
+No YouTube API key is needed for the default yt-dlp backend. `--backend v3` needs
+`YOUTUBE_API_KEY`.
 
 ## Profiles and environments
 
@@ -100,7 +99,7 @@ It writes a `.env` if there is not one, connects, applies the schema, and then
 reports every layer through `doctor`. It deliberately does not create a database
 or a role — that needs a superuser this tool does not have — and prints the SQL
 to run when the connection fails. See
-[docs/setup.md](docs/setup.md#1-tango-rs-bootstrap).
+[docs/setup.md](docs/setup.md#1a-tango-rs-bootstrap).
 
 ### 2. PostgreSQL
 
@@ -119,21 +118,19 @@ The schema is applied by the built-in migrator, not by hand:
 cargo run -- migrate
 ```
 
-```
 ```text
-[migrate] applying 6 migration(s):
+[migrate] applying 27 migration(s):
   - m20260101_000001_create_schema
   - m20260101_000002_channel_metadata_and_source_tab
-  - m20260101_000003_duration_seconds
-  - m20260101_000004_resumable_harvests
-  - m20260101_000005_search
-  - m20260101_000006_drop_stale_search_overloads
+  ...
+  - m20260101_000027_video_chapters
 [migrate] done
 ```
 
-This creates six tables plus the indexes that make FTS usable, and records what
-it applied in `seaql_migrations`. Each migration runs in its own transaction,
-and re-running is safe.
+This creates the corpus tables, the search indexes, the transcript and chapter
+tables, and the SQL functions, then records what it applied in
+`seaql_migrations`. Each migration runs in its own transaction, and re-running
+is safe.
 
 Check the state at any time, or revert the most recent migration:
 
@@ -223,9 +220,12 @@ isolation, is in [docs/setup.md](docs/setup.md#verifying-the-installation).
 ## Commands
 
 ```text
-tango-rs [--backend <backend>] <video|playlist|channel> <url> [options]
-tango-rs <bootstrap|migrate|categorize|search|doctor|transcript|status> [options]
+tango-rs [--backend <backend>] [--timeout <s>] [--profile <name>] <command> [options]
 ```
+
+Commands: `video`, `playlist`, `channel`, `categorize`, `search`,
+`search-transcripts`, `transcript`, `chapters`, `status`, `bootstrap`,
+`migrate`, `doctor`.
 
 `--backend ytdlp` is the default (`yt-dlp` is accepted as a synonym).
 `--backend v3` needs `YOUTUBE_API_KEY` and is implemented for channel harvests.
@@ -249,70 +249,6 @@ Each v3 page commits on its own and the resume point is stored on the channel,
 so a run that stops on exhausted quota continues where it left off instead of
 re-spending the units for pages already written. A rejected API key exits
 non-zero and says so, rather than looking like a missing channel.
-
-```powershell
-cargo run -- categorize "@example"
-```
-
-Marks a channel's Shorts. The Data API cannot tell a Short from an ordinary
-upload, so this lists the channel's Shorts tab with yt-dlp — one flat call, not
-one per video — and records the answer. Run it after a harvest. See
-[docs/commands.md](docs/commands.md#mark-shorts).
-
-## Search
-
-```powershell
-cargo run -- search "spider web"
-cargo run -- search "quantum computr" --no-fuzzy    # full-text only
-```
-
-Searches everything harvested — videos, playlists, and transcripts — from the
-database. Full-text title/description hits rank above fuzzy title matches, which
-rank above transcript hits: a title match says a video is *about* X, a transcript
-match only that X was said somewhere in it. Transcript results carry a seek
-position, so they link straight to the moment. See
-[docs/commands.md](docs/commands.md#search).
-
-## Diagnose an install
-
-```powershell
-cargo run -- doctor
-```
-
-```text
-  ok     yt-dlp    2026.06.09
-  ok     api key   set
-  ok     database  connected
-  ok     schema    6 migrations applied
-  ok     data      110 videos, 1 playlists, 1 channels
-  ok     search    search_content is callable
-```
-
-Checks each layer in turn and exits non-zero if anything is broken, so it can
-gate a deploy or a cron job. Read-only, and it never contacts YouTube beyond
-asking yt-dlp for its version. A missing API key is a warning, not a failure,
-because the yt-dlp backend does not need one. See
-[docs/commands.md](docs/commands.md#doctor).
-
-## Transcripts
-
-```powershell
-cargo run -- transcript "@example" --limit 5
-cargo run -- transcript "@example" --limit 5 --lang "en:en-orig" --dry-run
-```
-
-Fetches and indexes transcripts for videos already in the database, writing
-per-cue rows for click-to-seek and a deduplicated body for whole-transcript
-search. It is its own command rather than part of a harvest, because transcripts
-cost a yt-dlp call per video and a `--backend v3` run that quietly shelled out to
-yt-dlp would make the backend choice a lie.
-
-Videos the Data API already reported as having no captions are skipped, and
-whatever the run learns about which languages a video has — including the signed
-download URL for each track — is stored, so a later run does not pay for
-discovery again. A request that cannot be satisfied stays unresolved rather than
-being quietly filled with a different language. See
-[docs/commands.md](docs/commands.md#transcript).
 
 ## Harvest a video
 
@@ -402,14 +338,55 @@ cargo run -- playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID" `
   --collect-videos --video-limit 20
 ```
 
-Works. Note that without `--collect-videos` no video records exist, so
-`--output` writes nothing even if you pass it.
+Without `--collect-videos` no video records exist, so `--output` writes nothing
+even if you pass it.
 
-### Search
+## Shorts and chapters
 
-Searches everything harvested — videos, playlists, and transcripts — from the
-database. Full-text hits rank above fuzzy title matches, which rank above
-transcript hits.
+```powershell
+cargo run -- categorize "@example"
+```
+
+Marks a channel's Shorts. The Data API cannot tell a Short from an ordinary
+upload, so this lists the channel's Shorts tab with yt-dlp — one flat call, not
+one per video — and records the answer. Run it after a harvest. A channel with no
+Shorts tab is a no-op success, not a failed run. See
+[docs/commands.md](docs/commands.md#mark-shorts).
+
+```powershell
+cargo run -- chapters "@example" --limit 100
+```
+
+Backfills chapter lists for already-harvested videos. The Data API has no chapter
+field, so this is the only pass that can fill them on a v3-harvested corpus. A
+yt-dlp harvest can also store them with `--with-chapters`. See
+[docs/commands.md](docs/commands.md#chapters).
+
+## Transcripts
+
+```powershell
+cargo run -- transcript "@example" --limit 5
+cargo run -- transcript "@example" --limit 5 --lang "en:en-orig" --dry-run
+```
+
+Fetches and indexes transcripts for videos already in the database, writing
+per-cue rows for click-to-seek and a deduplicated body for whole-transcript
+search. It is its own command rather than part of a harvest, because transcripts
+cost a yt-dlp call per video and a `--backend v3` run that quietly shelled out to
+yt-dlp would make the backend choice a lie.
+
+Videos the Data API already reported as having no captions are skipped, and
+whatever the run learns about which languages a video has — including the signed
+download URL for each track — is stored, so a later run does not pay for
+discovery again. A request that cannot be satisfied stays unresolved rather than
+being quietly filled with a different language. See
+[docs/commands.md](docs/commands.md#transcript).
+
+## Search
+
+Searches video and playlist **metadata** — title, description, and tags — from
+the database. Full-text hits rank above fuzzy title matches, and every hit says
+which field matched. Transcripts have their own command (see above).
 
 ```powershell
 cargo run -- search "spider web"
@@ -421,20 +398,41 @@ cargo run -- search "spider web" --channel UCHnyfMqiRRG1u-2MsSQLbXA
 cargo run -- search "spider web" --json
 ```
 
-`--in` chooses which text is searched — `title`, `description`, `tags`,
-`transcript`, all four by default — and `--substring` matches it literally
-instead of through the full-text index. A video whose title and description
-both match is one result, reporting the stronger field, so every hit carries a
-`matched_field`. `--sort-by` takes `relevance` (default), `published_at` or
-`title`; sorting by anything but relevance discards the tier ordering, which is
-what "the newest of whatever matched" means. The API takes the same parameters:
-`?in=`, `?substring=true`, `?sort_by=`, `?desc=`.
+`--in` chooses which text is searched — `title`, `description`, `tags`, all
+three by default — and `--substring` matches it literally instead of through the
+full-text index. A video whose title and description both match is one result,
+reporting the stronger field, so every hit carries a `matched_field`.
+`--sort-by` takes `relevance` (default), `published_at` or `title`; sorting by
+anything but relevance discards the tier ordering, which is what "the newest of
+whatever matched" means. The API takes the same parameters: `?in=`,
+`?substring=true`, `?sort_by=`, `?desc=`.
 
 The fuzzy tier matches **whole words** within `pg_trgm.strict_word_similarity_threshold`
 (0.5), so a typo like `spder man` still finds Spider-Man while `podracing` no
 longer matches every video whose title contains the word "Podcast". `--no-fuzzy`
 is still worth it for a precise query. Details in
 [docs/commands.md](docs/commands.md#search).
+
+## Diagnose an install
+
+```powershell
+cargo run -- doctor
+```
+
+```text
+  ok     yt-dlp    2026.06.09
+  ok     api key   set
+  ok     database  connected
+  ok     schema    27 migrations applied
+  ok     data      110 videos, 1 playlists, 1 channels
+  ok     search    search_content is callable
+```
+
+Checks each layer in turn and exits non-zero if anything is broken, so it can
+gate a deploy or a cron job. Read-only, and it never contacts YouTube beyond
+asking yt-dlp for its version. A missing API key is a warning, not a failure,
+because the yt-dlp backend does not need one. See
+[docs/commands.md](docs/commands.md#doctor).
 
 ## The HTTP API
 
@@ -453,6 +451,164 @@ database it does not create and serving a corpus harvested elsewhere should not
 require installing the harvester. Full reference in
 [docs/api.md](docs/api.md).
 
+## Using tango-rs in another project
+
+A project can depend on the tango crates without forking this repository: it
+keeps its own tables and endpoints, and updates by moving a version tag.
+
+```text
+project/
+  .env               the project's database and yt-dlp settings
+  Cargo.toml         tango-core (and tango-api) as dependencies
+  src/main.rs        optionally: a server with the project's own endpoints
+  migrations/        optionally: the project's own tables
+```
+
+`templates/project/` is a complete, compiled example of exactly this shape:
+copy it, rename the package, and fill in the `.env`. It is a workspace member,
+so `cargo check --workspace` builds it and it cannot rot silently.
+
+### Depend on the crates
+
+Path dependencies while the project and the tool move together:
+
+```toml
+[dependencies]
+tango-core = { path = "../tango-rs/tango-core" }
+tango-api  = { path = "../tango-rs/tango-api" }
+```
+
+Git tags for a released version — updating is changing the tag and running
+`cargo update`:
+
+```toml
+[dependencies]
+tango-core = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" }
+tango-api  = { git = "https://github.com/krvspacetime/tango-rs", tag = "v0.2.4" }
+```
+
+| Crate | Needed for |
+| --- | --- |
+| `tango-core` | entities, the search contract, migrations, and the shared `.env`/profile resolution. A project with its own server gets it through `tango-api` |
+| `tango-api` | serving HTTP: the stock routes, or the stock routes plus the project's own. Depends on `tango-core` only |
+| `tango-harvest` | optional; only if the project calls harvest pipelines in-process instead of running the `tango-rs` binary. The API never needs it |
+
+Nothing is published to crates.io yet; a git tag is the supported way to depend
+on a release. The supported way to harvest is still the installed binary: it
+keeps the heavy backends and HTTP clients out of a project that only wants to
+read the corpus, and keeps the CLI's resumable, idempotent behaviour as the one
+implementation.
+
+### The project's own tables
+
+tango-rs owns these tables and only these:
+
+```text
+channels, videos, playlists, playlist_videos,
+video_transcripts, video_transcript_documents, video_chapters
+```
+
+plus `seaql_migrations`, the ledger of applied migrations. Anything else in the
+database is the project's, and tango-rs never reads or writes it.
+
+- **You may reference the tango tables** — a foreign key from `notes` to
+  `videos` is fine.
+- **tango-rs never renames or drops them.** It does add columns and indexes in
+  release versions, so a downstream migration must not assume the column list of
+  a tango table is the one it was written against.
+- **Do not `ALTER` a tango table.** Add a side table instead. A nullable column
+  will not break tango's reads, but it is invisible to tango's entities and can
+  collide with a column a later release adds.
+
+```sql
+CREATE TABLE project_notes (
+  video_id text PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  note     text NOT NULL
+);
+```
+
+A project that wants a new YouTube field that tango *should* populate is asking
+for an upstream change, not a downstream column.
+
+### Keep the migration ledgers separate
+
+- `seaql_migrations` belongs to tango and is written by `tango-rs migrate`.
+- The project's migrations use their own ledger (`project_migrations`,
+  `_sqlx_migrations`, whatever the project's migrator uses) and touch only
+  project-owned tables.
+
+A `tango-rs` upgrade applies only the migrations the database has not seen; the
+project's tables are untouched. The ordering rule is real: run `tango-rs migrate`
+before the project's migrator, because a project migration that adds a foreign
+key to `videos` needs the tango schema to exist first.
+
+### The project's own endpoints
+
+`tango-api` is a library as well as a binary. A project with its own endpoints
+depends on it, merges its routes into `tango_api::router()`, and shares the
+configuration walk, the pool, the `{"error": "..."}` envelope, and the
+query-string extractor with the stock handlers — rather than copying handlers,
+which is how the two come to disagree.
+
+The router is generic over the project's state: wrap `tango_api::AppState`,
+implement one `FromRef`, and project handlers can extract their own fields while
+the stock handlers keep working. The complete program is
+[`tango-api/examples/custom_api.rs`](tango-api/examples/custom_api.rs), compiled
+by the workspace so it cannot rot.
+
+Two rules keep the stock API generic: do not add project endpoints to
+`tango-api`, and do not fork its handlers. A single API that serves several
+projects is a gateway, which is a separate service composing these routers.
+
+### Updating a project
+
+1. Move the tag in `Cargo.toml` (or nothing, with path dependencies) and run
+   `cargo update`.
+2. Run `tango-rs migrate`.
+3. Run `tango-rs doctor` to confirm the schema and search surface.
+
+Released migrations are frozen: `tango-core/migrations.lock` records a hash of
+every SQL file at release time, and a test fails when one changes. The SQL
+surface is versioned too — `tango_contract_version()` says which semantics a
+server has, so a change arrives as a clear failure rather than different
+results. Additive changes (new columns, indexes, migrations) arrive in any
+version; renames and removals are major versions.
+
+### One database per project
+
+The supported tenancy model is one database per project, selected by profile:
+
+```dotenv
+DB_URL=postgresql://tango:...@localhost:5432/project_3
+```
+
+The CLI's `--profile` and the API's `TANGO_PROFILE` resolve `DB_URL_<PROFILE>`,
+so a project can keep dev and staging apart without a config file. Separate
+databases keep migrations, backups, and upgrades independent. The SQL is written
+against `public`, so several independent corpora in one database would need
+schema support that does not exist yet - use one database per corpus. Two
+frontends over the *same* corpus are the other case: one database, several API
+binaries.
+
+### Releasing tango-rs
+
+The release checklist is short, and one item is not optional:
+
+1. Bump `version` in `[workspace.package]` and add the entry to `CHANGELOG.md`.
+   A minor or major bump also moves the two versions in
+   `[workspace.dependencies]` (`tango-core`, `tango-harvest`) with it.
+2. `cargo fmt --all -- --check` and `cargo test --workspace`.
+3. `scripts/lock-migrations.ps1 -Update` — **only at tag time.** Between tags a
+   new migration may still change; editing one already in the lock will fail the
+   test.
+4. Bump the contract version if the SQL surface changed (see
+   [docs/rpc.md](docs/rpc.md)).
+5. Tag `v<version>` with an annotated message listing migrations added, the
+   contract version, and breaking changes. Push the branch first, then the tag:
+   the tag runs `.github/workflows/release.yml`, which builds the Windows
+   binaries and attaches them to a GitHub Release whose notes are the tag
+   message.
+
 ## How it works
 
 ```text
@@ -468,7 +624,8 @@ CLI (argh) -> Event -> App dispatcher -> YoutubeBackend -> yt-dlp subprocess
    socket timeout, and `--ignore-config`.
 4. The JSON is deserialized into source-shaped models, and caption availability
    is derived.
-5. Harvested video records are written to the requested JSON path.
+5. Harvested video records are written to the requested JSON path, when
+   `--output` is given.
 6. Database actions go through an in-process bounded queue (capacity 200) to a
    single background writer, which is drained before the process exits.
 
@@ -500,12 +657,12 @@ not either. `cargo build --workspace` and `cargo test --workspace` cover all
 four.
 
 `tango-api` is a library with a thin binary on top, so a *different* project
-merges its own endpoints into `tango_api::router()` instead of forking this
-one - see [docs/projects.md](docs/projects.md). The router is generic over the
-project's state, so the project can carry its own clients and configuration
-alongside the shared pool. `templates/project/` is a complete, compiled project
-of that shape to copy: its own `.env`, its own side table, and its own endpoints
-next to the stock ones.
+merges its own endpoints into `tango_api::router()` instead of forking this one
+- see [Using tango-rs in another project](#using-tango-rs-in-another-project).
+The router is generic over the project's state, so the project can carry its own
+clients and configuration alongside the shared pool. `templates/project/` is a
+complete, compiled project of that shape to copy: its own `.env`, its own side
+table, and its own endpoints next to the stock ones.
 
 ### Data model
 
@@ -513,8 +670,9 @@ next to the stock ones.
 channels 1---* videos
 channels 1---* playlists
 playlists *---* videos   via playlist_videos (with position)
-videos  1---1 video_transcript_documents   (reserved, unused)
-videos  1---* video_transcripts            (reserved, unused)
+videos  1---* video_transcript_documents   (one body per language and source)
+videos  1---* video_transcripts            (per-utterance cues with spans)
+videos  1---* video_chapters               (ordered chapter list)
 ```
 
 `videos.title_fts`, `videos.description_fts`, `videos.tags_fts` and the two
@@ -539,16 +697,16 @@ Two caveats on data fidelity, both current behaviour rather than misconfiguratio
 ```powershell
 cargo check      # fast loop
 cargo build      # full build
-cargo test       # 247 tests, all offline
+cargo test       # 268 tests, all offline
 ```
 
 The tests are all offline and need neither a database nor a network: they cover
 yt-dlp argument construction, URL and tab normalization, retry classification,
-JSON parsing against recorded payloads, the v3 parsing layer, config URL
-building, and that a released migration has not changed
-(`tests/migration_lock.rs`, checked against `migrations.lock`). The yt-dlp
-argument tests exist because a single wrong `--ies` value once broke every
-playlist fetch in the project without any test noticing.
+JSON parsing against recorded payloads, the v3 parsing layer, transcript and
+chapter normalization, config URL building, and that a released migration has
+not changed (`tests/migration_lock.rs`, checked against `migrations.lock`). The
+yt-dlp argument tests exist because a single wrong `--ies` value once broke
+every playlist fetch in the project without any test noticing.
 
 Not yet covered: anything touching PostgreSQL. Upsert behaviour, the search
 function, and the migrations would need a disposable instance in CI.
@@ -582,7 +740,19 @@ Beyond the status note at the top:
 - **`--ignore-config` is always passed,** so a personal `yt-dlp.conf` is never
   read. Private or age-gated content is not reachable without a code change.
 
-`docs/todo.md` covers all of these with detail and a suggested order of work.
+## Roadmap
+
+- **Automatic fallback to yt-dlp on quota exhaustion.** A v3 run reports the
+  quota error and stores its resume token, but a re-run on the same day still
+  needs an operator to switch backends.
+- **Bounded concurrent extraction.** yt-dlp runs one video at a time; the Data
+  API is the current answer for a first full harvest.
+- **PostgreSQL integration tests in CI.** Upserts, the search functions, and the
+  migrations are not exercised by the offline suite yet.
+- **Linux and macOS release binaries.** The release workflow currently builds
+  Windows only.
+- **Posts and community tabs.** yt-dlp can list them; tango-rs does not model
+  them, and no roadmap date is set.
 
 ## License
 
