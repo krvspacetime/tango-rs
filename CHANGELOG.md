@@ -5,6 +5,24 @@ tag. The contract that makes an upgrade safe is in
 [the README](README.md#using-tango-rs-in-another-project); the SQL surface and
 its version are in [docs/rpc.md](docs/rpc.md).
 
+## Unreleased
+
+**Added.** `GET /videos/{id}/chapters` accepts `page` and `page_size` (default
+200, max 500) and returns `total`, `page`, `page_size`, and `pages` alongside the
+page's `count` and `chapters`. A page past the end is a 200 with an empty list,
+not a 404. The unpaged `ChaptersService::for_video` still returns the whole list;
+the paged entry point is `for_video_page`.
+
+**Migrations.** None added. The 27 in `tango-core/migrations.lock` are unchanged
+from their release hashes.
+
+**Contract version.** `tango_contract_version()` is unchanged - no SQL function
+changed, so the bump rule in [docs/rpc.md](docs/rpc.md) is not triggered.
+
+**Breaking changes.** None for HTTP callers. `ChapterList` gains four fields,
+which is additive on the wire but requires a Rust caller that constructs the
+struct literally to add them. `for_video` keeps its signature.
+
 ## v0.2.4 - 2026-12-05
 
 **Changed.** `tango-rs categorize` no longer aborts when the channel has no

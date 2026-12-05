@@ -1,8 +1,9 @@
 use axum::{
     Json, Router,
-    extract::{FromRef, Path, State},
+    extract::{FromRef, Path, Query, State},
     routing::get,
 };
+use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::{
@@ -14,7 +15,10 @@ use crate::{
         pagination::PaginatedResponse,
         videos::{GetVideosParams, Video},
     },
-    services::ServiceContext,
+    services::{
+        ServiceContext,
+        chapters::{DEFAULT_CHAPTERS_PAGE_SIZE, MAX_CHAPTERS_PAGE_SIZE},
+    },
 };
 
 pub fn router<S>() -> Router<S>
@@ -55,20 +59,41 @@ async fn get_video(
         .ok_or_else(|| ApiError::NotFound(format!("no video with id {id}")))
 }
 
-/// Every stored chapter of one video, in playback order.
+/// One page of a video's stored chapters, in playback order.
+///
+/// `?page=` and `?page_size=` page the list: `page` is one-based (zero is
+/// treated as one) and `page_size` defaults to 200, capped at 500. The response
+/// carries `total` and `pages` for the whole list, so a caller can tell a
+/// partial page from a complete one.
 ///
 /// Three answers are kept distinct: 404 for a video that is not in the corpus,
 /// 404 for a video whose chapters have never been checked (`pending`), and 200
 /// with an empty list for one that was checked and has none. A `failed` status
 /// is a 200 with the status and an empty list: the caller needs to see that the
 /// attempt happened rather than a 404 that looks like a missing video.
+#[derive(Debug, Deserialize)]
+struct ChaptersQuery {
+    page: Option<u32>,
+    page_size: Option<u32>,
+}
+
 async fn get_chapters(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(params): Query<ChaptersQuery>,
 ) -> Result<Json<ChapterList>, ApiError> {
     let service = ServiceContext::new(state.pool.clone());
+    let page = params.page.unwrap_or(1);
+    let page_size = params
+        .page_size
+        .unwrap_or(DEFAULT_CHAPTERS_PAGE_SIZE)
+        .clamp(1, MAX_CHAPTERS_PAGE_SIZE);
 
-    match service.chapters().for_video(&id).await? {
+    match service
+        .chapters()
+        .for_video_page(&id, page, page_size)
+        .await?
+    {
         None => Err(ApiError::NotFound(format!("no video with id {id}"))),
         Some(list) if list.status == "pending" => Err(ApiError::NotFound(format!(
             "no chapters stored for {id}; run `tango-rs chapters --id {id}` first"

@@ -25,7 +25,7 @@ curl "http://127.0.0.1:3000/search?q=spider+web"
 | `GET /transcripts/search` | `query` or `q`, `page`, `page_size`, `video_id`, `lang`, `source`, `sort_by`, `require_all`, `exact` |
 | `GET /transcripts/search/video/{id}` | `query` or `q`, `lang`, `source` |
 | `GET /videos/{id}/transcript` | the whole deduplicated body                                                                          |
-| `GET /videos/{id}/chapters`   | stored chapter list, in playback order                                                               |
+| `GET /videos/{id}/chapters`   | `page`, `page_size`; one page of stored chapters, in playback order                                  |
 
 ## Search
 
@@ -324,7 +324,7 @@ can still open on the tail of the sentence before it.
 
 ## Chapters
 
-`GET /videos/{id}/chapters` returns every stored chapter of one video, in
+`GET /videos/{id}/chapters` returns one page of a video's stored chapters, in
 playback order:
 
 ```json
@@ -332,6 +332,10 @@ playback order:
   "video_id": "dQw4w9WgXcQ",
   "video_title": "Example",
   "status": "fetched",
+  "total": 2,
+  "page": 1,
+  "page_size": 200,
+  "pages": 1,
   "count": 2,
   "chapters": [
     { "index": 0, "start_ms": 0, "end_ms": 12500, "start_seconds": 0, "title": "Intro", "url": "...&t=0s" },
@@ -339,6 +343,12 @@ playback order:
   ]
 }
 ```
+
+`page` is one-based and defaults to 1; `page_size` defaults to 200 and is capped
+at 500. `total` is the number of chapters stored for the video, `pages` is the
+page count at that `page_size`, and `count` is the number on this page. A page
+past the end is a `200` with `count: 0` and an empty `chapters` array, not a
+404: the video and its list still exist.
 
 Three answers are deliberately distinct:
 

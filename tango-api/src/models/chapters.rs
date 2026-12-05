@@ -15,7 +15,11 @@ pub struct Chapter {
     pub url: String,
 }
 
-/// Every chapter of one video, in playback order.
+/// One page of a video's chapters, in playback order.
+///
+/// `total` and `pages` describe the whole list; `count` is the number of
+/// chapters on this page (`chapters.len()`), which is what a caller needs to
+/// tell a partial page from a complete one.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ChapterList {
     pub video_id: String,
@@ -24,6 +28,14 @@ pub struct ChapterList {
     /// CHECK, exactly as `transcript_status` is, so treat an unrecognised value
     /// as unknown rather than assuming it is one of these.
     pub status: String,
+    /// Chapters stored for the video, before paging.
+    pub total: i64,
+    /// One-based page number.
+    pub page: u32,
+    pub page_size: u32,
+    /// Number of pages at this `page_size`; `0` when there are no chapters.
+    pub pages: u32,
+    /// Chapters on this page.
     pub count: i64,
     pub chapters: Vec<Chapter>,
 }
